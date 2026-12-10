@@ -21,3 +21,10 @@ Fixes relative to the internal module (applied to the internal module as well on
 - The probability of zero was divided by all years of the reference period, missing ones included, which biased it low wherever values were missing (at least the first k-1 calendar positions of a k-step index). It is now the share of zeros among valid values.
 - Output file names replaced every `.nc` in the path (`out_file.replace('.nc', ...)`), so a folder name containing `.nc` produced a wrong path. Only the extension is replaced now. (Not patched in the internal module.)
 - In-memory dekadal `DataArray`s were rejected by the wrappers; they are now accepted, and daily in-memory inputs are aggregated to dekads with `xnc-tools`.
+- An accumulation of one time step (`agg_period` containing 1) kept the step that precedes the reference window, which is read so that longer accumulations have their lead-in: when the record started before the reference period, one extra value per calendar position entered that fit in the one-call route (one extra December for monthly data), and `agg_period=[1]` alone also returned one step before `computation_period`. Both are trimmed now, and the one-call and parameter-file routes agree exactly. Found while writing the example notebooks. (Applied to the internal module as well on 2026-12-10, which is now marked stale in favour of this package.)
+
+Documentation:
+
+- Four example notebooks in `examples/`: SPI from monthly data, SPEI from daily data on dekads, fitting once and applying many times, and parallel computing and large domains. They run on synthetic data and are stored with their outputs.
+- Docstrings use one style (`:param`/`:return`) throughout, as in `xnc-tools`.
+- Scaling plot (`docs/scaling.png`) and a speed and agreement comparison against `xclim` (`benchmarks/compare_xclim.py`).

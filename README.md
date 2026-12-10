@@ -15,6 +15,7 @@ It builds on [`xnc-tools`](https://github.com/artessen/xnc-tools), which handles
 - [Provenance](#provenance)
 - [Installation](#installation)
 - [Quick start](#quick-start)
+- [Example notebooks](#example-notebooks)
 - [The indices and their defaults](#the-indices-and-their-defaults)
 - [How the computation works](#how-the-computation-works)
 - [Workflows: one call or fit once, apply many times](#workflows-one-call-or-fit-once-apply-many-times)
@@ -109,6 +110,17 @@ if __name__ == "__main__":
     spei3, spei12 = xd.spei(var=wb, var_name="wb", agg_period=[3, 12], periodicity="monthly",
                             reference_period=[1991, 2020], ncores=8)
 ```
+
+## Example notebooks
+
+Four notebooks in [`examples/`](examples) run on small synthetic fields, so they need no download (they also need `matplotlib`). They are stored with their outputs, so they can be read on GitHub without running them.
+
+| Notebook | Shows |
+|---|---|
+| [`01_spi_monthly.ipynb`](examples/01_spi_monthly.ipynb) | SPI-1, SPI-3 and SPI-12 in one call, checking the result is standard normal, an imposed dry event, writing to NetCDF |
+| [`02_spei_dekadal.ipynb`](examples/02_spei_dekadal.ipynb) | Daily temperature to Hargreaves PET with `xnc_drought.pet`, the water balance on dekads, SPEI-1 and SPEI-3 (`agg_period=[3, 9]`), infinite values |
+| [`03_reuse_parameters.ipynb`](examples/03_reuse_parameters.ipynb) | Fitting once with `fit_dist_params`, applying the parameter file, identity with the one-call route, standardising a new year |
+| [`04_parallel_and_large_domains.ipynb`](examples/04_parallel_and_large_domains.ipynb) | `ncores` and schedulers, the `__main__` guard, latitude bands with `n_blocks`, resumable runs, a SLURM cluster |
 
 ## The indices and their defaults
 
@@ -240,6 +252,8 @@ Inputs are `xarray.DataArray`s on `(time, lat, lon)`, temperatures in °C, radia
 
 **Against the reference L-moments implementation.** SPI (gamma with probability of zero) and SPEI (generalised logistic) for 1, 3, 6 and 12-month accumulations were compared with an independent implementation written with J. R. M. Hosking's R package `lmom`, on synthetic monthly fields with a 1981-2010 baseline. Where both produce a value, they agree to within about $10^{-6}$ in $z$ for $|z| < 3.5$, and to within $10^{-2}$ beyond, where single-precision parameter storage limits the far tails. They return non-finite values in exactly the same cells. The comparison runs as part of the test suite when R and `lmom` are available.
 
+**Against xclim.** A monthly SPI-3 over Europe agrees with `xclim` to a mean absolute difference of 0.0005 (r = 0.9994, 99.96 % in the same class), with the remaining differences explained by the definition of zero (see [Performance](#performance)).
+
 **Against FAO-56.** `ETo_penman_monteith` reproduces Example 18 of FAO Irrigation and Drainage Paper 56 (Allen et al., 1998; Uccle, Brussels, 6 July): 3.88 mm day⁻¹.
 
 **Against the operational GDO product.** The Global Drought Observatory's dekadal SPI-3 from ERA5 (`spa03`, version 2.0.0) was recomputed with `xnc-drought` from GDO's own dekadal ERA5 precipitation (`prera`, version 2.0.0), following the method of the EDO/GDO SPI factsheet: gamma distribution fitted by L-moments to non-zero 3-month (9-dekad) totals, probability of zero below 0.01 mm, at least 10 non-zero values, baseline 1991-2020 (`agg_period=[9]`, `min_obs_points=10`). The two were compared for every dekad of 2021-2025 (180 dekads, 186 million cell-dekads with values in both):
@@ -270,11 +284,22 @@ Measured on a desktop workstation (AMD Ryzen 7 5700X, 8 cores / 16 threads, 64 G
 | Wall time (s) | 101 | 61 | 41 | 31 | 32 |
 | Speed-up | 1.0 | 1.7 | 2.5 | 3.3 | 3.2 |
 
+![Wall time and speed-up against the number of worker processes](docs/scaling.png)
+
 The distribution fitting itself scales about 5.5 times on 8 physical cores. The rest of the time goes to reading the input files (serial, about 10 s here) and to the standardisation step. Use as many processes as physical cores: hyper-threads add nothing.
 
 **Global** (dekadal SPI over 1- and 3-dekad accumulations, 1,440 × 721 cells, 1,260 dekads, about 5.2 GB of input): 52 minutes with `ncores=8` and `max_memory_gb=30`, which processed the globe in 3 latitude bands with a measured peak of 21.9 GB, including writing the two global output files.
 
 Peak memory (all processes) is about 12 times the input of the computation window. Size `max_memory_gb` from the memory you can spare, and measure a small domain first on a new machine.
+
+**Against xclim.** The same monthly SPI-3 (gamma by L-moments, baseline 1991-2020, 1991-2025) was computed with `xnc-drought` and with [`xclim`](https://github.com/Ouranosinc/xclim) 0.62.0 (`standardized_precipitation_index`, `method="PWM"` with the `lmoments3` gamma distribution) from the same in-memory input: ERA5 monthly totals, 0-70°E × 34-72°N, 281 × 153 cells, 420 months (72 MB). The time to read the input is excluded, and xclim was given the same chunking (whole time axis, at least twice as many spatial tiles as workers) on dask's processes scheduler:
+
+| | 1 process | 8 processes |
+|---|---|---|
+| `xnc-drought` | 53 s | 18 s |
+| `xclim` | 54 s | 40 s |
+
+The two agree closely: over 18 million cell-months finite in both, r = 0.9994, mean absolute difference 0.0005, 99.93 % within 0.1 and 99.96 % in the same SPI class. The few larger differences sit in 1,307 dry cells and come from the definition of zero: `xnc-drought` counts totals below `min_value=0.01` mm as zero, as EDO and GDO do, while xclim counts only exact zeros. `xnc-drought` also leaves a cell missing for a calendar position with fewer than `min_obs_points` non-zero values, where xclim fits regardless. The script is [`benchmarks/compare_xclim.py`](benchmarks/compare_xclim.py) (xclim in a separate environment) and the raw output is in `benchmarks/compare_xclim_results.log`.
 
 ## Known limitations
 
