@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.ipynb_checkpoints/
+.pytest_cache/
+*.nc
+*.gif
+*.png
+!docs/**/*.png
+!src/xnc_drought/data/*.nc
+benchmarks/results/*.nc
+validation/data/

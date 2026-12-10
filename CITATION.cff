@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using these metadata, together with the method papers of the indices you compute."
+title: "xnc-drought: fast, multi-core standardised drought indices for gridded data"
+type: software
+authors:
+  - family-names: "Hrast Essenfelder"
+    given-names: "Arthur"
+    affiliation: "European Commission, Joint Research Centre (JRC)"
+    email: "arthur.hrast-essenfelder@ec.europa.eu"
+version: "0.1.0"
+license: EUPL-1.2
+repository-code: "https://github.com/artessen/xnc-drought"
+keywords:
+  - drought
+  - SPI
+  - SPEI
+  - standardised indices
+  - potential evapotranspiration
+  - netcdf
+  - xarray
+  - dask

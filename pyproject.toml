@@ -1,0 +1,54 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xnc-drought"
+version = "0.1.0"
+description = "Fast, multi-core standardised drought indices (SPI, SPEI, SSMI, SQI) and potential evapotranspiration for NetCDF and xarray data."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+    { name = "Arthur Hrast Essenfelder", email = "arthur.hrast-essenfelder@ec.europa.eu" },
+]
+maintainers = [
+    { name = "Arthur Hrast Essenfelder", email = "arthur.essenfelder@gmail.com" },
+]
+keywords = ["drought", "SPI", "SPEI", "standardised precipitation index", "evapotranspiration", "netcdf", "xarray", "dask", "climate"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: European Union Public Licence 1.2 (EUPL 1.2)",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Atmospheric Science",
+    "Topic :: Scientific/Engineering :: Hydrology",
+]
+dependencies = [
+    "numpy",
+    "scipy",
+    "pandas",
+    "xarray",
+    "dask",
+    "distributed",
+    "lmoments3",
+    "xnc-tools @ git+https://github.com/artessen/xnc-tools.git",
+]
+
+[project.optional-dependencies]
+gof = ["scikit-gof @ git+https://github.com/artessen/scikit-gof.git"]
+slurm = ["dask-jobqueue"]
+test = ["pytest", "cftime"]
+
+[project.urls]
+Repository = "https://github.com/artessen/xnc-drought"
+Issues = "https://github.com/artessen/xnc-drought/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+xnc_drought = ["data/*.nc"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
