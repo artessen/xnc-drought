@@ -1,0 +1,20 @@
+"""xnc-drought: fast, multi-core standardised drought indices for gridded data.
+
+Standardised indices (SPI, SPEI, SSMI, SQI and any standardised index of a
+user-chosen variable) are computed from NetCDF files or xarray objects with
+dask-parallel distribution fitting. Potential evapotranspiration, the input
+of SPEI, is in :mod:`xnc_drought.pet`.
+"""
+__version__ = "0.1.0"
+
+from .indices import (
+    spi, spei, ssmi, sqi,
+    compute_standardized_indicator, fit_dist_params,
+    get_dask_client, get_dist,
+)
+
+__all__ = [
+    "spi", "spei", "ssmi", "sqi",
+    "compute_standardized_indicator", "fit_dist_params",
+    "get_dask_client", "get_dist", "__version__",
+]

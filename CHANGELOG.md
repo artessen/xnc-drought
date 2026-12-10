@@ -1,0 +1,23 @@
+# Changelog
+
+## 0.1.0 (unreleased)
+
+First public release, from the JRC internal modules `aux_drought_indices.py` and `aux_pet_ETo.py`.
+
+- `spi`, `spei`, `ssmi`, `sqi`, `compute_standardized_indicator`, `fit_dist_params`, `get_dask_client` and `get_dist` in `xnc_drought`, and the PET methods in `xnc_drought.pet`, with the Aschonitis et al. (2017) coefficient grids bundled (CC-BY-3.0).
+- Reading, dekad identification and writing use `xnc-tools`. Outputs are written with `xnc_tools.write_nc_xr`.
+- Output metadata no longer default to a personal author, contact and institution: `author` and `contact` are written only when given, and a `source` attribute records the package version.
+- New `centred` argument (alias `centered`) on all functions: re-centres longitudes before `bbox`, so domains crossing Greenwich can be selected from 0-360 inputs.
+- Work is split into at least twice as many spatial tiles as workers, for both fitting and standardisation, so that every worker is busy (previously one tile per calendar position for the fit, and often a single tile for the standardisation).
+- New `max_memory_gb` and `n_blocks` arguments: the domain is processed in latitude bands to keep peak memory within a budget, with resumable per-band files when writing to disk. Results are identical to a single-piece run.
+- `no_negative_values` is applied in place on the loaded copy, and per-period intermediates are released as soon as possible.
+- New `overwrite` argument (default `False`): existing output and parameter files raise `FileExistsError` instead of being replaced silently.
+
+Fixes relative to the internal module (applied to the internal module as well on 2026-12-09), each confirmed against an independent implementation with Hosking's R package `lmom`:
+
+- Fitting within `compute_standardized_indicator` (no `par_file`) failed with a `ValueError` for any accumulation period above 1. The accumulation function is now passed to the fit, and the reference period is read even where it lies outside the computation period (it was previously cut to the computation period).
+- Missing values became zeros: inputs already at the target time step were re-aggregated with a `sum` without minimum count, and `no_negative_values` replaced missing values with 0. Inputs at the target step are now used as they are, genuine aggregation keeps all-missing periods missing, and `no_negative_values` leaves missing values alone.
+- For monthly inputs the last month of the reference period (December of its last year) was left out of the fit, because re-aggregation moved timestamps to the month end. Monthly aggregation now labels periods at the month start, and inputs at the target step are not re-aggregated.
+- The probability of zero was divided by all years of the reference period, missing ones included, which biased it low wherever values were missing (at least the first k-1 calendar positions of a k-step index). It is now the share of zeros among valid values.
+- Output file names replaced every `.nc` in the path (`out_file.replace('.nc', ...)`), so a folder name containing `.nc` produced a wrong path. Only the extension is replaced now. (Not patched in the internal module.)
+- In-memory dekadal `DataArray`s were rejected by the wrappers; they are now accepted, and daily in-memory inputs are aggregated to dekads with `xnc-tools`.

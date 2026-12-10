@@ -1,0 +1,313 @@
+# xnc-drought
+
+[![tests](https://github.com/artessen/xnc-drought/actions/workflows/ci.yml/badge.svg)](https://github.com/artessen/xnc-drought/actions/workflows/ci.yml)
+[![License: EUPL-1.2](https://img.shields.io/badge/License-EUPL--1.2-blue.svg)](LICENSE)
+![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue)
+<!-- TODO: add the Zenodo DOI badge after the first release -->
+
+**Fast, multi-core standardised drought indices for gridded data.** `xnc-drought` computes the Standardized Precipitation Index (SPI), the Standardized Precipitation-Evapotranspiration Index (SPEI), the Standardized Soil Moisture Index (SSMI), the Standardized Streamflow Index (SQI), and the standardised index of any other variable, directly from NetCDF files or xarray objects. Distributions are fitted per grid cell and per calendar position (month, dekad or day of year) by L-moments or maximum likelihood, in parallel with dask, for several accumulation periods in one call. A companion module, `xnc_drought.pet`, computes potential evapotranspiration, the second input of SPEI, with five methods.
+
+It builds on [`xnc-tools`](https://github.com/artessen/xnc-tools), which handles reading, aggregation (including 10-day dekads), regridding and writing of NetCDF data.
+
+## Contents
+
+- [Why xnc-drought](#why-xnc-drought)
+- [Provenance](#provenance)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [The indices and their defaults](#the-indices-and-their-defaults)
+- [How the computation works](#how-the-computation-works)
+- [Workflows: one call or fit once, apply many times](#workflows-one-call-or-fit-once-apply-many-times)
+- [Options in detail](#options-in-detail)
+- [Outputs](#outputs)
+- [Parallel computing and memory](#parallel-computing-and-memory)
+- [Potential evapotranspiration: `xnc_drought.pet`](#potential-evapotranspiration-xnc_droughtpet)
+- [Validation](#validation)
+- [Performance](#performance)
+- [Known limitations](#known-limitations)
+- [Testing](#testing)
+- [Citing](#citing)
+- [Licence, third-party components and disclaimer](#licence-third-party-components-and-disclaimer)
+- [Contact](#contact)
+
+## Why xnc-drought
+
+Standardised indices are simple to define and expensive to compute on modern grids: a global 0.25° dekadal SPI fits one distribution for each of about one million cells and each of 36 dekads, for every accumulation period. `xnc-drought` is built for that scale:
+
+- **Parallel by construction.** Fitting and standardisation run as dask graphs over spatial tiles, on a local pool of processes (`ncores=16`) or on a `dask.distributed` cluster, including SLURM through `dask-jobqueue`.
+- **Bounded memory.** Spatial chunks are sized automatically to a target in megabytes, and the standardisation step streams over tiles, so a global multi-decade run does not need the whole parameter cube in memory.
+- **Many accumulations in one pass.** `agg_period=[1, 3, 6, 12]` computes SPI-1 to SPI-12 from one read of the data.
+- **Daily, dekadal and monthly data.** Inputs at a finer time step are aggregated on the fly (for example daily precipitation to monthly totals), and inputs already at the target step are used as they are.
+- **Reusable parameters.** Fitted parameters and the probability of zero are written to a compact NetCDF file that later runs read instead of fitting again, which keeps a baseline fixed while new data arrive.
+- **NetCDF in, NetCDF out.** Any CF-like NetCDF input (one file, many files or a glob pattern) and compressed, CF-compliant outputs with the fitting choices recorded as attributes.
+
+## Provenance
+
+`xnc-drought` was developed by Arthur Hrast Essenfelder, Scientific Project Officer at the European Commission's Joint Research Centre (JRC), Disaster Risk Management Unit, in the scientific work supporting the Copernicus Emergency Management Service (CEMS) European and Global Drought Observatories (EDO and GDO). It has been used to validate operational drought indicators of EDO and GDO.
+
+<!-- TODO: confirm the wording of this section with the Unit before the repository is made public -->
+
+This is a research tool. It is not the operational EDO/GDO production chain, and the official EDO/GDO products should be obtained from the observatories themselves.
+
+## Installation
+
+The package requires Python 3.10 or later.
+
+```bash
+pip install "git+https://github.com/artessen/xnc-drought.git"
+
+# Optional extras: Anderson-Darling goodness of fit (scikit-gof) and SLURM clusters (dask-jobqueue)
+pip install "xnc-drought[gof,slurm] @ git+https://github.com/artessen/xnc-drought.git"
+```
+
+`xnc-tools` is installed automatically. With conda, install the scientific stack from conda-forge first:
+
+```bash
+conda install -c conda-forge numpy scipy pandas xarray dask distributed netcdf4 h5netcdf lmoments3
+pip install --no-deps "git+https://github.com/artessen/xnc-tools.git" "git+https://github.com/artessen/xnc-drought.git"
+```
+
+For development:
+
+```bash
+git clone https://github.com/artessen/xnc-drought.git
+cd xnc-drought
+pip install -e ".[test]"
+pytest
+```
+
+## Quick start
+
+```python
+import xnc_drought as xd
+
+if __name__ == "__main__":          # needed in scripts: workers are separate processes
+    # SPI-1, SPI-3 and SPI-6 (1, 3 and 6 months) from dekadal precipitation, baseline 1991-2020.
+    # On dekadal data agg_period counts dekads: 3 months = 9 dekads.
+    spi1, spi3, spi6 = xd.spi(
+        var="era5_tp_dekad_*.nc", var_name="tp",
+        agg_period=[3, 9, 18], periodicity="dekadal",
+        reference_period=[1991, 2020],
+        bbox=[-25, 45, 34, 72],     # Europe, [lon1, lon2, lat1, lat2]
+        centred="atlantic",        # ERA5 files are on 0..360: re-centre first
+        ncores=16,
+    )
+    spi3["spi"].sel(time="2022-08-21").plot()
+```
+
+Each element of the returned tuple is an `xarray.Dataset` holding one accumulation period. Pass `out_file="spi.nc"` to write `spi_spi03.nc`, `spi_spi09.nc` and `spi_spi18.nc` instead (file names carry the accumulation in time steps).
+
+SPEI takes the climatic water balance, precipitation minus PET, as its input:
+
+```python
+from xnc_tools import read_nc_xr
+
+if __name__ == "__main__":
+    p = read_nc_xr("tp_monthly.nc")["tp"]
+    e = read_nc_xr("pet_monthly.nc")["pet"]
+    wb = (p - e).rename("wb")
+    spei3, spei12 = xd.spei(var=wb, var_name="wb", agg_period=[3, 12], periodicity="monthly",
+                            reference_period=[1991, 2020], ncores=8)
+```
+
+## The indices and their defaults
+
+All four wrappers call the same engine, `compute_standardized_indicator`, with defaults chosen for the variable. Every default can be overridden.
+
+| Function | Input | Distribution | Fitting | Accumulation | Zeros |
+|---|---|---|---|---|---|
+| `spi` | precipitation | gamma (`'gam'`) | L-moments | running sum | values ≤ 0.01 are zeros; probability of zero mixed in; negatives set to 0 |
+| `spei` | precipitation − PET | generalised logistic, i.e. log-logistic (`'glo'`) | L-moments | running sum | none (the water balance is continuous and can be negative) |
+| `ssmi` | soil moisture (volumetric fraction, 0 to 1) | beta | maximum likelihood | running mean | values ≤ 0 are zeros; probability of zero mixed in |
+| `sqi` | river discharge | gamma (`'gam'`) | L-moments | running sum | values ≤ 0.01 are zeros; probability of zero mixed in |
+| `compute_standardized_indicator` | any | any supported (see below) | `'lmom'`, `'MLE'` or `'MM'` | any of `sum, mean, median, min, max, std, var, count` | configurable |
+
+SPI follows McKee et al. (1993) and SPEI follows Vicente-Serrano et al. (2010). SPEI values depend on how PET was computed, so report the PET method with any SPEI result (see [`xnc_drought.pet`](#potential-evapotranspiration-xnc_droughtpet)).
+
+**Distributions.** With `method='lmom'` (or `'lmom_ratios'`) the distribution names are those of the [`lmoments3`](https://github.com/OpenHydrology/lmoments3) package, for example `'gam'`, `'glo'`, `'gev'`, `'gpa'`, `'gno'`, `'pe3'`, `'kap'`, `'wak'`. With `method='MLE'` or `'MM'` they are `scipy.stats` names, for example `'gamma'` (fitted with the location fixed at 0), `'beta'` (location 0, scale 1), `'lognorm'`, `'fisk'`. `get_dist(name, method)` returns the distribution object and its parameter names.
+
+## How the computation works
+
+For each accumulation period $k$, grid cell and calendar position $c$ (month, dekad or day of year):
+
+1. **Aggregate in time** if the input is finer than the requested periodicity (for example daily to monthly), keeping periods whose values are all missing as missing.
+2. **Accumulate** over the last $k$ steps with `agg_fun`, a running sum for SPI and SPEI: $x_t^{(k)} = \sum_{i=0}^{k-1} x_{t-i}$.
+3. **Estimate the probability of zero** $p_0$ (when `compute_pzero=True`) as the share of valid values at or below `min_value` in the reference period, at that calendar position.
+4. **Fit** the distribution $F$ to the reference-period values at that calendar position, excluding the zeros when `remove_zeros_fit=True`. Cells with fewer than `min_obs_points` values (default 20) are left missing.
+5. **Standardise** every value of the computation period with the mixed distribution and the inverse standard normal:
+
+$$H(x) = p_0 + (1 - p_0)\,F(x), \qquad z = \Phi^{-1}\!\left(H(x)\right)$$
+
+With $p_0 = 0$ this is $z = \Phi^{-1}(F(x))$. For the generalised logistic distribution the probability is set to 0 or 1 beyond the support bound implied by the shape parameter.
+
+## Workflows: one call or fit once, apply many times
+
+**One call.** Without `par_file`, the distribution is fitted on `reference_period` and applied to `computation_period` in the same call. The data of both periods are read, so the reference period can lie partly or wholly outside the computation period:
+
+```python
+# Index for 2021-2025 against the 1991-2020 baseline
+out = xd.spi(var=files, var_name="tp", agg_period=[3], periodicity="dekadal",
+             reference_period=[1991, 2020], computation_period=[2021, 2025], ncores=16)
+```
+
+**Fit once, apply many times.** `fit_dist_params` writes the parameters to a file, and later calls read it with `par_file` instead of fitting. This is how a fixed baseline is kept while new data arrive:
+
+```python
+xd.fit_dist_params(var=files, var_name="tp", distribution="gam", method="lmom",
+                   reference_period=[1991, 2020], periodicity="dekadal", agg_period=[1, 3],
+                   agg_fun="sum", no_negative_values=True, compute_pzero=True,
+                   remove_zeros_fit=True, min_value=0.01,
+                   par_file="spi_params_1991-2020.nc", ncores=16)
+
+new = xd.spi(var="tp_2026.nc", var_name="tp", agg_period=[1, 3], periodicity="dekadal",
+             par_file="spi_params_1991-2020.nc", ncores=16)
+```
+
+Pass the same zero-handling options to `fit_dist_params` as the wrapper uses. Both workflows give identical results (this is tested). The parameter file holds `pzero` and one variable per distribution parameter (for gamma `a`, `loc`, `scale`) on dimensions `(time, lat, lon, agg_period)`, where `time` is the calendar position, plus the reference period, distribution and method as attributes.
+
+## Options in detail
+
+| Argument | Meaning |
+|---|---|
+| `var`, `var_name` | Path, list of paths, glob pattern, `DataArray` or `Dataset`, and the variable name (required for files and `Dataset`s). |
+| `periodicity` | `'monthly'`, `'dekadal'` or `'daily'`: the time step at which calendar positions are defined. Inferred from the time axis when omitted. |
+| `agg_period` | List of accumulation lengths **in time steps of `periodicity`**: months for monthly data, dekads for dekadal data, days for daily data. A 3-month SPI is `agg_period=[3]` on monthly data and `agg_period=[9]` on dekadal data, which is how EDO and GDO define their dekadal SPI-3. |
+| `agg_fun` | Reduction over the accumulation window and for aggregating finer inputs (`'sum'` for SPI/SPEI/SQI, `'mean'` for SSMI). |
+| `reference_period`, `computation_period` | `[first_year, last_year]` of the baseline and of the output. Both default to the whole record. |
+| `distribution`, `method` | See [The indices and their defaults](#the-indices-and-their-defaults). |
+| `compute_pzero`, `remove_zeros_fit`, `min_value` | Probability-of-zero mixing, exclusion of zeros from the fit, and the threshold at or below which a value counts as zero. |
+| `no_negative_values` | Sets negative values to 0 before anything else (missing values stay missing). |
+| `min_obs_points` | Minimum number of fitted values per cell and calendar position (default 20). |
+| `bound_extremes` | Clips the index to $[-b, b]$; `False` (default) leaves it unbounded (see below). |
+| `goodness_of_fit` | Adds Kolmogorov-Smirnov statistics and p-values to the parameters, and Anderson-Darling ones when `skgof` is installed (the `gof` extra). The extra installs a maintained fork of scikit-gof, because the PyPI release 0.1.3 no longer imports with current SciPy. Without it the Anderson-Darling columns are missing values. |
+| `bbox` | `[lon1, lon2, lat1, lat2]` subset, read lazily. |
+| `centred` (or `centered`) | `'atlantic'` (-180 to 180) or `'pacific'` (0 to 360): re-centres the longitudes before `bbox` is applied, so that, for example, Europe can be selected from 0 to 360 ERA5 files with `bbox=[-25, 45, 34, 72], centred='atlantic'`. Outputs and parameter files use the re-centred convention. |
+| `par_file`, `out_file`, `overwrite` | Parameter file to read (engine) or write (`fit_dist_params`), output file stem, and whether existing files may be replaced (default `False`: `FileExistsError`). |
+| `ncores`, `scheduler`, `chunks`, `target_chunk_mb`, `max_memory_gb`, `n_blocks` | See [Parallel computing and memory](#parallel-computing-and-memory). |
+| `return_params` | Also return the fitted parameters and probability of zero. |
+| `author`, `contact` | Optional global attributes of the outputs. |
+
+**Infinite values.** When $H(x)$ is exactly 0 or 1 the index is $-\infty$ or $+\infty$. This happens, for example, for a month with zero precipitation at a calendar position whose reference period had no zeros ($p_0 = 0$, $F(0) = 0$), or for SPEI values beyond the bound of the fitted log-logistic distribution. These cases are rare and usually outside the reference period, but they are real outcomes of the method and are kept by default. Pass `bound_extremes=b` to clip the index to $[-b, b]$ when downstream tools need finite values, and report the bound used.
+
+**Missing values** stay missing at every step: a missing input value gives a missing index, and the probability of zero is computed over valid values only.
+
+## Outputs
+
+Without `out_file`, the functions return a tuple of `xarray.Dataset`s, one per accumulation period, each with one variable (`spi`, `spei`, `ssmi`, `sqi` or `indicator_varname`) on `(time, lat, lon)`. With `out_file="path/name.nc"`, each period is written to `path/name_<varname><kk>.nc`, e.g. `spi_spi03.nc`, through `xnc_tools.write_nc_xr`: zlib level 5, `float32`, CF coordinate attributes, the time axis in seconds since 1970-01-01, and a history line. Global attributes record `frequency`, `reference_period`, `agg_prd`, `distribution`, `method` and `source` (`xnc-drought <version>`), plus `author` and `contact` when given.
+
+## Parallel computing and memory
+
+```python
+out = xd.spi(..., ncores=16)                 # local pool of 16 processes
+```
+
+- **`ncores`** sets the number of worker processes of the local dask scheduler (default 1). Processes, not threads, are used because the fitting code holds Python's global interpreter lock.
+- **Scripts need a `__main__` guard.** Worker processes are started with `spawn` and re-import the calling script, so put the computation under `if __name__ == "__main__":`. In Jupyter, set `multiprocessing.set_start_method("spawn", force=True)` at the top of the notebook before other imports.
+- **`scheduler='auto'`** (default) uses an active `dask.distributed.Client` if there is one and the local pool otherwise. `'distributed'` requires a client, `'local'` forces the local pool.
+- **Clusters.** `get_dask_client(cluster_type="slurm", cores=16, memory="64GB", walltime="02:00:00", n_jobs=4)` starts a SLURM cluster through `dask-jobqueue` and registers its client, after which the functions use it automatically.
+- **Memory and large domains.** The input of the computation window is held in memory while it is processed, and peak memory (driver and workers together) is about 12 times its size: a global 0.25° dekadal record for 1991-2025 (5.2 GB in `float32`) would need about 65 GB in one piece. Pass `max_memory_gb` to stay within a budget: the domain is then split into latitude bands processed one after the other, with the number of bands chosen from the estimated peak (13 times the input of a band). `n_blocks` sets the number of bands directly. Results are identical to a single-piece run, since cells are independent (this is tested).
+
+```python
+xd.spi(var=files, var_name="tp", periodicity="dekadal", agg_period=[1, 3],
+       reference_period=[1991, 2020], centred="atlantic",
+       ncores=8, max_memory_gb=30, out_file="/data/era5_spi_dekad.nc")
+```
+
+  With `out_file`, each band is written to `<out_file stem>_blocks/` with a completion marker, and the bands are merged into the final files at the end, after which the block folder is removed. If a long run is interrupted, calling it again with the same arguments skips the finished bands. Without `out_file`, bands are joined in memory, so the results themselves must fit. `fit_dist_params` accepts the same arguments. Within each band, work is split into spatial tiles sized by `target_chunk_mb` (default 1024 MB) and into at least twice as many tiles as workers, or set explicitly with `chunks={"lat": ..., "lon": ...}`.
+
+## Potential evapotranspiration: `xnc_drought.pet`
+
+```python
+from xnc_drought import pet
+
+e = pet.ETo(method="penman_monteith", tn=tn, tx=tx, rs=rs, u2=u2, ea=ea, z=elevation)
+e = pet.ETo(method="hargreaves", tm=tm, tn=tn, tx=tx, ch="short")
+```
+
+| Method | Function | Inputs | Time step | Reference |
+|---|---|---|---|---|
+| `'penman_monteith'` | `ETo_penman_monteith` | `tn`, `tx`, `rs`, `u2`, `ea`, `z` (`tm` optional); `reference='grass'` (FAO-56) or `'alfalfa'` | daily | Allen et al. (1998) |
+| `'priestley_taylor'` | `ETo_priestley_taylor` | `tn`, `tx`, `rs`, `ea`, `z`; coefficient `alpha_pt` | daily | Priestley-Taylor, with coefficients from Aschonitis et al. (2017) |
+| `'hargreaves'` | `ETo_hargreaves` | `tm`, `tn`, `tx`; coefficient `ch` | daily | Hargreaves and Samani (1985) |
+| `'oudin'` | `ETo_oudin` | `tm` | daily | Oudin et al. (2005) |
+| `'thornthwaite'` | `ETo_thornthwaite` | `tm` | monthly | Thornthwaite (1948) |
+
+Inputs are `xarray.DataArray`s on `(time, lat, lon)`, temperatures in °C, radiation in MJ m⁻² day⁻¹, wind in m s⁻¹, vapour pressure in kPa and elevation in m. Extraterrestrial radiation is computed from the latitude and the day of year (`Ra`). Helpers convert wind speed to 2 m (`uz_to_u2`) and dewpoint or relative humidity to actual vapour pressure (`td_to_ea`, `rh_to_ea`). Outputs are in mm day⁻¹ (mm month⁻¹ for Thornthwaite).
+
+**Calibrated coefficients.** `ch="short"`/`"tall"` (Hargreaves) and `alpha_pt="short"`/`"tall"` (Priestley-Taylor) use the global 0.5° coefficient grids of Aschonitis et al. (2017), calibrated against the ASCE-standardised Penman-Monteith method for a grass (`short`) or alfalfa (`tall`) reference crop and bundled with the package (see [NOTICE.md](NOTICE.md)). `coef_map` aligns them to the data grid by nearest neighbour after padding coastal cells. Use the `short` grids for anything that must line up with grass-reference PET. The coefficients are annual values fitted on 1950-2000 monthly climatologies under a stationary climate, so applying them to daily data or later years extends them beyond their calibration.
+
+## Validation
+
+**Against the reference L-moments implementation.** SPI (gamma with probability of zero) and SPEI (generalised logistic) for 1, 3, 6 and 12-month accumulations were compared with an independent implementation written with J. R. M. Hosking's R package `lmom`, on synthetic monthly fields with a 1981-2010 baseline. Where both produce a value, they agree to within about $10^{-6}$ in $z$ for $|z| < 3.5$, and to within $10^{-2}$ beyond, where single-precision parameter storage limits the far tails. They return non-finite values in exactly the same cells. The comparison runs as part of the test suite when R and `lmom` are available.
+
+**Against FAO-56.** `ETo_penman_monteith` reproduces Example 18 of FAO Irrigation and Drainage Paper 56 (Allen et al., 1998; Uccle, Brussels, 6 July): 3.88 mm day⁻¹.
+
+**Against the operational GDO product.** The Global Drought Observatory's dekadal SPI-3 from ERA5 (`spa03`, version 2.0.0) was recomputed with `xnc-drought` from GDO's own dekadal ERA5 precipitation (`prera`, version 2.0.0), following the method of the EDO/GDO SPI factsheet: gamma distribution fitted by L-moments to non-zero 3-month (9-dekad) totals, probability of zero below 0.01 mm, at least 10 non-zero values, baseline 1991-2020 (`agg_period=[9]`, `min_obs_points=10`). The two were compared for every dekad of 2021-2025 (180 dekads, 186 million cell-dekads with values in both):
+
+| Measure | Value |
+|---|---|
+| Correlation | 0.9988 |
+| Mean difference (bias) | −0.0001 |
+| Mean absolute difference | 0.013 |
+| Cell-dekads within 0.01 / within 0.1 | 77.5 % / 97.5 % |
+| 99th percentile of the absolute difference | 0.21 |
+| Same SPI class (7 classes at ±1, ±1.5, ±2) | 98.9 % (97.3 % of GDO drought cells, SPI ≤ −1) |
+
+![Mean absolute difference between xnc-drought and GDO spa03](docs/validation_gdo_spa03_mad.png)
+
+The residual differences have no bias and no large-scale pattern. They are slightly larger in the tropics and in dry regions, which is consistent with a small difference in how the 3-month totals are accumulated or pre-processed operationally, a detail the factsheet does not specify. Two further differences are known: GDO reports large finite values where the cumulative probability reaches 0 or 1 (down to −12.6 and up to 8.2 in this period), where `xnc-drought` returns ±∞ by default (0.004 % of cell-dekads here); and about 0.04 % of cell-dekads have a value in only one of the two products, mostly in dry regions near the minimum-sample threshold.
+
+GDO data acknowledgement, as required by the products: European Drought Observatory, https://drought.emergency.copernicus.eu (C) European Commission - JRC, 2012 - 2026; Cammalleri, C., Barbosa, P. and Vogt, J. V. (2020), Evaluating simulated daily discharge for operational hydrological drought monitoring in the Global Drought Observatory (GDO), Hydrological Sciences Journal 65:8, 1316-1325. The comparison scripts are in `validation/`.
+
+## Performance
+
+Measured on a desktop workstation (AMD Ryzen 7 5700X, 8 cores / 16 threads, 64 GB RAM), reading ERA5 dekadal precipitation (0.25°, one NetCDF file per year) from a hard disk, with a 1991-2020 baseline and the index computed for 1991-2025.
+
+**Scaling** (dekadal SPI over a 3-dekad accumulation, 0-70°E × 34-72°N, 280 × 152 cells, 1,260 dekads):
+
+| Processes (`ncores`) | 1 | 2 | 4 | 8 | 16 |
+|---|---|---|---|---|---|
+| Wall time (s) | 101 | 61 | 41 | 31 | 32 |
+| Speed-up | 1.0 | 1.7 | 2.5 | 3.3 | 3.2 |
+
+The distribution fitting itself scales about 5.5 times on 8 physical cores. The rest of the time goes to reading the input files (serial, about 10 s here) and to the standardisation step. Use as many processes as physical cores: hyper-threads add nothing.
+
+**Global** (dekadal SPI over 1- and 3-dekad accumulations, 1,440 × 721 cells, 1,260 dekads, about 5.2 GB of input): 52 minutes with `ncores=8` and `max_memory_gb=30`, which processed the globe in 3 latitude bands with a measured peak of 21.9 GB, including writing the two global output files.
+
+Peak memory (all processes) is about 12 times the input of the computation window. Size `max_memory_gb` from the memory you can spare, and measure a small domain first on a new machine.
+
+## Known limitations
+
+- Regular latitude/longitude grids only (inherited from `xnc-tools`).
+- Distribution fitting needs at least `min_obs_points` values per cell and calendar position: short records or very dry calendar positions (many zeros) are left missing.
+- With `compute_pzero=True`, a long-accumulation SPI in very dry regions is dominated by the probability of zero, and the index cannot go below $\Phi^{-1}(p_0)$ at zero precipitation.
+- The bundled PET coefficient grids are annual and calibrated on 1950-2000 climatologies (see above).
+
+## Testing
+
+```bash
+pip install -e ".[test]"
+pytest
+```
+
+The tests check that SPI and SPEI are standard normal over the reference period, the probability-of-zero mapping, that missing values stay missing, identical results for one-call and two-step workflows, serial and parallel runs, file and in-memory inputs, daily input aggregated to monthly, dekadal inputs, reference periods outside the computation period, cftime calendars, gamma by maximum likelihood, SSMI with the beta distribution, `min_obs_points`, `bound_extremes` and infinite values, goodness-of-fit statistics, output files and metadata, overwrite protection and input validation. The R `lmom` comparison runs when `Rscript` and `lmom` are installed, and the PET tests include FAO-56 Example 18.
+
+## Citing
+
+Please cite the software using [`CITATION.cff`](CITATION.cff) (GitHub shows a "Cite this repository" button), together with the method papers of the indices you use: McKee et al. (1993) for SPI and Vicente-Serrano et al. (2010) for SPEI, and Aschonitis et al. (2017) when the bundled PET coefficients are used.
+
+<!-- TODO: add the Zenodo DOI and a BibTeX entry after the first release; add full reference entries for McKee et al. (1993), Vicente-Serrano et al. (2010), Allen et al. (1998), Hargreaves and Samani (1985), Oudin et al. (2005) and Thornthwaite (1948) after verification -->
+
+## Licence, third-party components and disclaimer
+
+The code is released under the [European Union Public Licence v. 1.2](LICENSE) (EUPL-1.2). The bundled PET coefficient grids of Aschonitis et al. (2017) are distributed under CC-BY-3.0, and the `lmoments3` dependency is distributed under the GNU General Public License (see [NOTICE.md](NOTICE.md)).
+
+<!-- TODO: add the copyright line agreed with the JRC; confirm EUPL-1.2 with the GPL dependency lmoments3 -->
+
+The software is provided "as is", without warranty of any kind. Views expressed in this repository are those of the author and do not necessarily reflect the official position of the European Commission.
+
+## Contact
+
+Arthur Hrast Essenfelder, European Commission, Joint Research Centre (JRC), Disaster Risk Management Unit. E-mail: arthur.hrast-essenfelder@ec.europa.eu or arthur.essenfelder@gmail.com.
+
+Bug reports and feature requests are welcome as [GitHub issues](https://github.com/artessen/xnc-drought/issues).
