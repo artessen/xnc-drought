@@ -24,7 +24,11 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install R and lmom for the reference test
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends r-cran-lmom
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends r-base-core r-base-dev
+          sudo Rscript -e "install.packages('lmom', repos = 'https://cloud.r-project.org')"
+          Rscript -e "library(lmom)"
       - name: Install
         run: |
           python -m pip install --upgrade pip
