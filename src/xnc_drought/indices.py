@@ -88,7 +88,7 @@ def fit_dist_params(
     :param min_value: numeric for setting a minimum value for fitting a distribution function over scale accumulations
     :param min_obs_points: integer for minimum number of (non-zero) observation points in the reference period to calculate the fitting parameters
     :param goodness_of_fit: boolean, if True will add goodness_of_fit metrics to the results
-    :param bbox: list of numeric value for setting the bounding box area of interst, as in [lon1, lon2, lat1, lat2]
+    :param bbox: list of numeric value for setting the bounding box area of interest, as in [lon1, lon2, lat1, lat2]
     :param centred: None, 'atlantic' (-180..180) or 'pacific' (0..360): re-centres the longitudes of the input before bbox is applied, as in xnc_tools.read_nc_xr, so that e.g. a domain crossing Greenwich can be selected from 0..360 data; outputs use the re-centred convention
     :param centered: alias of centred
     :param par_file: string specifying the name of the output NetCDF file to be generated, if None returns the results as arrays
@@ -229,7 +229,8 @@ def fit_dist_params(
                 var_roll = getattr(roller, agg_fun)()
                 var_roll = var_roll.sel(time=slice(cal_date[0], cal_date[1]))
             else:
-                var_roll = var_agg
+                # No accumulation: still trim the lead-in step that ref_date adds for rolling
+                var_roll = var_agg.sel(time=slice(cal_date[0], cal_date[1]))
 
             # Compute pzero (probability of zero per calendar position)
             if compute_pzero:
@@ -400,7 +401,7 @@ def compute_standardized_indicator(
     :param min_value: numeric for setting a minimum value for fitting a distribution function over scale accumulations
     :param min_obs_points: integer for minimum number of (non-zero) observation points in the reference period to calculate the fitting parameters
     :param goodness_of_fit: boolean, if True will add goodness_of_fit metrics to the results
-    :param bbox: list of numeric value for setting the bounding box area of interst, as in [lon1, lon2, lat1, lat2]
+    :param bbox: list of numeric value for setting the bounding box area of interest, as in [lon1, lon2, lat1, lat2]
     :param centred: None, 'atlantic' (-180..180) or 'pacific' (0..360): re-centres the longitudes of the input before bbox is applied, as in xnc_tools.read_nc_xr, so that e.g. a domain crossing Greenwich can be selected from 0..360 data; outputs use the re-centred convention
     :param centered: alias of centred
     :param par_file: string; path of a parameter file written by fit_dist_params, read instead of fitting the distribution (reference_period is then taken from the file); if None the parameters are fitted on reference_period during the call
@@ -583,7 +584,8 @@ def compute_standardized_indicator(
                 var_roll = getattr(roller, agg_fun)()
                 var_roll = var_roll.sel(time=slice(cal_date[0], cal_date[1]))
             else:
-                var_roll = var_agg
+                # No accumulation: still trim the lead-in step that ref_date adds for rolling
+                var_roll = var_agg.sel(time=slice(cal_date[0], cal_date[1]))
 
             # Align params to var_roll's time axis using the calendar coordinate
             var_roll_cal = _attach_cal_position(var_roll, periodicity)
@@ -822,26 +824,15 @@ def _resolve_scheduler(scheduler, ncores, verbose=False):
     """
     Resolves the (scheduler, ncores) pair into a dask scheduler context.
 
-    Parameters
-    ----------
-    scheduler : str
-        One of 'auto', 'local', 'distributed' (see _VALID_SCHEDULERS).
-        - 'auto': defer to a global distributed.Client if one exists, otherwise
-                  use a local processes scheduler with `ncores` workers.
-        - 'local': force a local processes scheduler with `ncores` workers,
-                   even if a global distributed.Client is active. This is
-                   primarily for deterministic tests; not recommended in
-                   normal use.
-        - 'distributed': require a global distributed.Client; raise if absent.
-    ncores : int or None
-        Number of processes for the local scheduler. Ignored when a global
-        distributed client is in use.
-    verbose : bool
-        If True, prints which scheduler path was taken.
-
-    Returns
-    -------
-    A context manager (dask.config.set(...) or _noop_ctx()).
+    :param scheduler: string, one of 'auto', 'local', 'distributed' (see _VALID_SCHEDULERS).
+        'auto' defers to a global distributed.Client if one exists, otherwise uses a local
+        processes scheduler with ncores workers; 'local' forces a local processes scheduler
+        even if a global distributed.Client is active (meant for deterministic tests);
+        'distributed' requires a global distributed.Client and raises if absent
+    :param ncores: integer or None, number of processes for the local scheduler; ignored when
+        a global distributed client is in use
+    :param verbose: boolean, if True prints which scheduler path was taken
+    :return: a context manager (dask.config.set(...) or _noop_ctx())
     """
     if scheduler not in _VALID_SCHEDULERS:
         raise ValueError(
@@ -893,35 +884,24 @@ def get_dask_client(ncores=None, cluster_type='local', **cluster_kwargs):
     """
     Returns a dask scheduler context for local or HPC execution.
 
-    Auto-detection
-    --------------
-    If a global ``dask.distributed.Client`` is already active (created by the
+    Auto-detection: if a global ``dask.distributed.Client`` is already active (created by the
     user, by dask-jobqueue, or by dask-mpi), this function returns a no-op
     context manager regardless of ``cluster_type`` or ``ncores`` -- the
     existing client is never overridden. This protects against silently
     bypassing a distributed scheduler when the engine is called with
     ``ncores=<int>`` after the user has already set up a cluster.
 
-    Parameters
-    ----------
-    ncores : int or None
-        Number of processes for the local scheduler. Ignored when a global
-        distributed client is detected, or when cluster_type != 'local'.
-    cluster_type : str
-        'local'       : single-node, uses dask.config.set(scheduler='processes').
-        'distributed' : assumes a global dask.distributed Client is already
-                        active (e.g. set up by dask-jobqueue or dask-mpi
-                        outside this function). Returns _noop_ctx().
-        'slurm'       : creates a dask_jobqueue.SLURMCluster, scales it, and
-                        creates a distributed.Client. Requires dask-jobqueue.
-                        Pass cluster_kwargs e.g. cores=16, memory='64GB',
-                        walltime='02:00:00', n_jobs=4.
-    **cluster_kwargs
-        Passed to SLURMCluster constructor when cluster_type='slurm'.
-
-    Returns
-    -------
-    dask.config.set context manager or _noop_ctx.
+    :param ncores: integer or None, number of processes for the local scheduler; ignored when a
+        global distributed client is detected, or when cluster_type != 'local'
+    :param cluster_type: string; 'local' (single node, dask.config.set(scheduler='processes')),
+        'distributed' (assumes a global dask.distributed Client is already active, e.g. set up by
+        dask-jobqueue or dask-mpi outside this function, and returns _noop_ctx()) or 'slurm'
+        (creates a dask_jobqueue.SLURMCluster, scales it and creates a distributed.Client;
+        requires dask-jobqueue; pass cluster_kwargs e.g. cores=16, memory='64GB',
+        walltime='02:00:00', n_jobs=4)
+    :param cluster_kwargs: keyword arguments passed to the SLURMCluster constructor when
+        cluster_type='slurm'
+    :return: a dask.config.set context manager or _noop_ctx()
     """
     # Auto-detect: if a global distributed client is active, never override it
     try:
@@ -1258,26 +1238,18 @@ def _fit_chunk(data, dist, pars, method, min_obs_points,
     Python-level for-loop that vectorize=True introduces. This is the key
     optimisation that makes the map_blocks path fast.
 
-    Parameters
-    ----------
-    data : xr.DataArray
-        3-D DataArray of shape (ntime, nlat_chunk, nlon_chunk).
-        xr.map_blocks passes a DataArray (not a numpy array), so data.lat
-        and data.lon contain the correct chunk-local coordinates.
-    dist : lmoments3.distr or scipy.stats distribution object.
-    pars : list of str, parameter names for the distribution.
-    method : str, 'lmom' | 'lmom_ratios' | 'MLE' | 'MM'.
-    min_obs_points : int, minimum valid observations to attempt fitting.
-    floc : float or None, fixed location parameter.
-    fscale : float or None, fixed scale parameter.
-    goodness_of_fit : bool, whether to compute KS/AD statistics.
-
-    Returns
-    -------
-    xr.DataArray
-        Fitted parameters of shape (nlat_chunk, nlon_chunk, n_params)
-        (+4 columns if goodness_of_fit=True), wrapped in a DataArray so
-        map_blocks can validate the output shape against the template.
+    :param data: xr.DataArray of shape (ntime, nlat_chunk, nlon_chunk); xr.map_blocks passes a
+        DataArray (not a numpy array), so data.lat and data.lon hold the chunk-local coordinates
+    :param dist: lmoments3.distr or scipy.stats distribution object
+    :param pars: list of strings, parameter names of the distribution
+    :param method: string, 'lmom' | 'lmom_ratios' | 'MLE' | 'MM'
+    :param min_obs_points: integer, minimum valid observations to attempt fitting
+    :param floc: float or None, fixed location parameter
+    :param fscale: float or None, fixed scale parameter
+    :param goodness_of_fit: boolean, whether to compute KS/AD statistics
+    :return: xr.DataArray of fitted parameters of shape (nlat_chunk, nlon_chunk, n_params)
+        (+4 columns if goodness_of_fit=True), wrapped in a DataArray so map_blocks can validate
+        the output shape against the template
     """
     # Capture chunk-local coordinates before extracting the numpy array.
     # map_blocks passes a DataArray, so data.lat/data.lon are chunk-local.
@@ -1397,19 +1369,19 @@ def _fit_one_group(group_da, dist, pars, n_out_params, method, min_obs_points,
     Uses xr.map_blocks + np.apply_along_axis for NumPy-C vectorised spatial
     fitting, replacing the slow vectorize=True apply_ufunc path.
 
-    Parameters
-    ----------
-    group_da : xr.DataArray
-        Shape (ntime, nlat, nlon) for one calendar-position group.
-    dist : lmoments3.distr or scipy.stats distribution object.
-    pars : list of str, parameter names.
-    n_out_params : int, total output parameters (len(pars) + 4 if GoF).
-    method, min_obs_points, floc, fscale, goodness_of_fit : as above.
-
-    Returns
-    -------
-    xr.DataArray
-        Shape (nlat, nlon, n_params) with dim 'param'.
+    :param group_da: xr.DataArray of shape (ntime, nlat, nlon) for one calendar-position group
+    :param dist: lmoments3.distr or scipy.stats distribution object
+    :param pars: list of strings, parameter names
+    :param n_out_params: integer, total output parameters (len(pars) + 4 if goodness_of_fit)
+    :param method: as in _fit_chunk
+    :param min_obs_points: as in _fit_chunk
+    :param floc: as in _fit_chunk
+    :param fscale: as in _fit_chunk
+    :param goodness_of_fit: as in _fit_chunk
+    :param spatial_chunks: optional dict of lat/lon chunk sizes used to tile numpy-backed groups
+        (default None: the whole extent as one tile); ignored for dask-backed groups, whose
+        chunks are kept
+    :return: xr.DataArray of shape (nlat, nlon, n_params) with dim 'param'
     """
     import dask.array
     # If the group is numpy-backed (e.g. when load=True was passed upstream),
@@ -1584,19 +1556,12 @@ def _default_chunks(da, target_mb=None, time_chunk=-1, min_tiles=1):
     (10 pixels per side) to avoid degenerate one-pixel-wide chunks on small
     domains.
 
-    Parameters
-    ----------
-    da : xr.DataArray
-        Must have 'time', 'lat', 'lon' dimensions.
-    target_mb : float or None
-        Target chunk size in MB. Defaults to _DEFAULT_TARGET_CHUNK_MB.
-    time_chunk : int
-        Value to use for the time dimension. Default -1 (whole axis).
-
-    Returns
-    -------
-    dict
-        Chunk sizes as {'lat': int, 'lon': int, 'time': time_chunk}.
+    :param da: xr.DataArray with 'time', 'lat' and 'lon' dimensions
+    :param target_mb: float or None, target chunk size in MB (default None: _DEFAULT_TARGET_CHUNK_MB)
+    :param time_chunk: integer, chunk size along time (default -1: whole axis)
+    :param min_tiles: integer, minimum number of spatial chunks, so that every worker gets work
+        on small domains (default 1)
+    :return: dict of chunk sizes, {'lat': int, 'lon': int, 'time': time_chunk}
     """
     if target_mb is None:
         target_mb = _DEFAULT_TARGET_CHUNK_MB

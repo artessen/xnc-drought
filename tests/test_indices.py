@@ -80,6 +80,26 @@ def test_one_call_equals_two_step(monthly, tmp_path):
         np.testing.assert_array_equal(a["spi"].values, b["spi"].values)
 
 
+def test_one_call_equals_two_step_with_lead_in(monthly, tmp_path):
+    # Record starts before the reference period: the step that precedes it must not enter the SPI-1 fit
+    one = xd.spi(var=monthly, agg_period=[1, 3], reference_period=[1991, 2010], **KW)
+    pf = str(tmp_path / "par.nc")
+    xd.fit_dist_params(var=monthly, var_name="v", distribution="gam", method="lmom", reference_period=[1991, 2010],
+                       periodicity="monthly", agg_period=[1, 3], agg_fun="sum", no_negative_values=True,
+                       compute_pzero=True, remove_zeros_fit=True, min_value=0.01, par_file=pf, ncores=1)
+    two = xd.spi(var=monthly, agg_period=[1, 3], par_file=pf, **KW)
+    for a, b in zip(one, two):
+        np.testing.assert_array_equal(a["spi"].values, b["spi"].values)
+
+
+def test_single_unaccumulated_period_respects_periods(monthly):
+    # agg_period=[1] alone takes the no-accumulation branch: same fit and same time axis as within [1, 3]
+    alone = xd.spi(var=monthly, agg_period=[1], reference_period=[1991, 2010], computation_period=[1995, 2020], **KW)[0]["spi"]
+    pair = xd.spi(var=monthly, agg_period=[1, 3], reference_period=[1991, 2010], computation_period=[1995, 2020], **KW)[0]["spi"]
+    assert str(alone.time.values[0])[:7] == "1995-01"
+    np.testing.assert_array_equal(alone.values, pair.values)
+
+
 def test_parallel_equals_serial(monthly):
     a = xd.spi(var=monthly, agg_period=[3], **KW)[0]["spi"].values
     b = xd.spi(var=monthly, agg_period=[3], **{**KW, "ncores": 2})[0]["spi"].values
