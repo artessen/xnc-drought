@@ -32,6 +32,8 @@ dependencies = [
     "dask",
     "distributed",
     "lmoments3",
+    "h5netcdf",
+    "h5py",
     "xnc-tools @ git+https://github.com/artessen/xnc-tools.git",
 ]
 
