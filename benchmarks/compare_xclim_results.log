@@ -1,0 +1,7 @@
+prep: {'time': 420, 'lat': 153, 'lon': 281}, 72 MB
+xnc-drought ncores=1 time=52.6s peak=2.42GB
+xnc-drought ncores=8 time=18.1s peak=1.78GB
+xclim 0.62.0 ncores=1 time=53.5s peak=2.11GB
+xclim 0.62.0 ncores=8 time=40.2s peak=2.59GB
+cells 17,966,481 finite in both; only xnc finite 0; only xclim finite 4,593
+r=0.99940 bias=+0.0004 MAE=0.0005 p99|d|=0.000 within0.1=99.93% same_class=99.96%

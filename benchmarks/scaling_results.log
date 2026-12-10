@@ -1,0 +1,5 @@
+ncores=1 bbox=[0.0, 70.0, 34.0, 72.0] shape={'time': 1260, 'lat': 153, 'lon': 281} time=100.8s peak_driver=2.98GB peak_worker=3.18GB finite=0.993
+ncores=2 bbox=[0.0, 70.0, 34.0, 72.0] shape={'time': 1260, 'lat': 153, 'lon': 281} time=61.4s peak_driver=2.87GB peak_worker=1.93GB finite=0.993
+ncores=4 bbox=[0.0, 70.0, 34.0, 72.0] shape={'time': 1260, 'lat': 153, 'lon': 281} time=40.6s peak_driver=2.22GB peak_worker=1.94GB finite=0.993
+ncores=8 bbox=[0.0, 70.0, 34.0, 72.0] shape={'time': 1260, 'lat': 153, 'lon': 281} time=30.9s peak_driver=1.95GB peak_worker=1.95GB finite=0.993
+ncores=16 bbox=[0.0, 70.0, 34.0, 72.0] shape={'time': 1260, 'lat': 153, 'lon': 281} time=31.8s peak_driver=1.97GB peak_worker=1.97GB finite=0.993

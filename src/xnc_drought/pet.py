@@ -392,7 +392,7 @@ def ETo_thornthwaite(
     :param clim_period: optional tuple (start, end) of strings or datetime-like objects
                         delimiting the reference period over which the heat index I is
                         computed (e.g. ('1981-01-01', '2010-12-31'));
-						if None, I is computed over the full input window
+                        if None, I is computed over the full input window
     :return: returns an xarray.DataArray of the estimated monthly potential evapotranspiration, mm/month
     """
     # Detecting whether the input is already monthly to avoid silent realignment
