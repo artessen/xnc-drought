@@ -13,6 +13,12 @@ Two sampling schemes are offered, fitted per cell and dask-parallel over space:
 output, with optional bootstrap confidence intervals, and :func:`threshold_stability` gives
 the parameter-stability diagnostics used to choose a POT threshold.
 
+**Non-stationary fits** (maximum likelihood) let the GEV location and/or log-scale, or the GPD
+log-scale and threshold, vary linearly with a covariate (the year, or any annual or per-cell
+series): :func:`fit_gev_ns` and :func:`fit_gpd_ns` report AIC, BIC and a likelihood-ratio test
+against the stationary MLE fit, and :func:`gev_return_levels_ns` and
+:func:`gpd_return_levels_ns` give effective return levels at chosen covariate values.
+
 Conventions
 -----------
 * ``shape`` is xi: positive means a heavy, unbounded upper tail, negative a bounded one, and
@@ -23,7 +29,8 @@ Conventions
   block minima are fitted as the GEV of ``-x``, and POT excesses are deficits ``u - x`` below
   the threshold ``u``. Return levels are always given back in the units of ``x``, so a lower-
   tail return level for T = 100 is the value undercut on average once in 100 years.
-* The fits are stationary and assume independent, identically distributed extremes. Return
+* Unless a covariate is given, the fits are stationary and assume independent, identically
+  distributed extremes. Return
   levels far beyond the record are extrapolations governed mainly by the shape parameter:
   report the record length, sampling scheme, method and shape (with its interval) with them.
 
@@ -751,23 +758,434 @@ def threshold_stability(
     return ds
 
 
+# --------------------------------------------------------------------------------
+# Non-stationary fits: location and log-scale linear in a covariate, by maximum likelihood
+# --------------------------------------------------------------------------------
+_XI_BOUND = 1.0  # |xi| < 1: keeps the likelihood away from the degenerate region of short records
+
+
+def _gev_nll(p, x, c, tl, ts):
+    """GEV negative log-likelihood; p = [mu0, (mu1), phi0, (phi1), xi] with sigma = exp(phi)."""
+    k = 2 if tl else 1
+    mu = p[0] + p[1] * c if tl else p[0]
+    phi = p[k] + p[k + 1] * c if ts else p[k]
+    xi = p[-1]
+    if not -_XI_BOUND < xi < _XI_BOUND:
+        return np.inf
+    y = (x - mu) * np.exp(-phi)
+    if abs(xi) < 1e-7:
+        return float(np.sum(phi + y + np.exp(-y)))
+    z = 1.0 + xi * y
+    if np.any(z <= 0):
+        return np.inf
+    return float(np.sum(phi + (1.0 + 1.0 / xi) * np.log(z) + z ** (-1.0 / xi)))
+
+
+def _gpd_nll(p, y, c, ts):
+    """GPD negative log-likelihood of excesses y; p = [phi0, (phi1), xi] with sigma = exp(phi)."""
+    phi = p[0] + p[1] * c if ts else p[0]
+    xi = p[-1]
+    if not -_XI_BOUND < xi < _XI_BOUND:
+        return np.inf
+    w = y * np.exp(-phi)
+    if abs(xi) < 1e-7:
+        return float(np.sum(phi + w))
+    z = 1.0 + xi * w
+    if np.any(z <= 0):
+        return np.inf
+    return float(np.sum(phi + (1.0 + 1.0 / xi) * np.log(z)))
+
+
+def _nm(f, start, steps):
+    """Nelder-Mead from start with an explicit initial simplex, restarted once from the optimum."""
+    from scipy.optimize import minimize
+    best = np.asarray(start, float)
+    fbest = f(best)
+    for _ in range(2):
+        simplex = np.vstack([best] + [best + np.eye(len(best))[i] * steps[i] for i in range(len(best))])
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            r = minimize(f, best, method='Nelder-Mead', options={'initial_simplex': simplex, 'maxiter': 4000,
+                                                                 'maxfev': 8000, 'xatol': 1e-7, 'fatol': 1e-9})
+        if np.isfinite(r.fun) and r.fun <= fbest:
+            best, fbest = r.x, r.fun
+    return best, fbest
+
+
+def _ns_kernel(x, c, kind, tl, ts, min_n):
+    """
+    Stationary and non-stationary MLE per sample (last axis).
+
+    :param x: numpy array (..., n): block extremes (GEV) or excesses (GPD), NaN = missing
+    :param c: numpy array (..., n): covariate at the same positions, NaN = missing
+    :param kind: 'gev' or 'gpd'
+    :param tl, ts: booleans, trend in the location (GEV only) and in the log-scale
+    :param min_n: integer, minimum number of complete (x, c) pairs
+    :return: numpy array (..., P): GEV [location0, location1, log_scale0, log_scale1, shape,
+        n, status, nll, nll_stationary, shape_stationary]; GPD [log_scale0, log_scale1, shape,
+        n, status, nll, nll_stationary, shape_stationary]. Coefficients are in covariate units.
+    """
+    lead = x.shape[:-1]
+    xf = x.reshape(-1, x.shape[-1]).astype(float)
+    cf = np.broadcast_to(c, x.shape).reshape(-1, x.shape[-1]).astype(float)
+    width = 10 if kind == 'gev' else 8
+    out = np.full((xf.shape[0], width), np.nan)
+    for i in range(xf.shape[0]):
+        ok = np.isfinite(xf[i]) & np.isfinite(cf[i])
+        s, cv = xf[i][ok], cf[i][ok]
+        n = s.size
+        out[i, width - 5] = n
+        if n < min_n:
+            out[i, width - 4] = 1
+            continue
+        l1, l2, t3, _ = _sample_lmoments(np.sort(s)[None, :])
+        if not l2[0] > 0:
+            out[i, width - 4] = 2
+            continue
+        cm, csd = cv.mean(), cv.std()
+        cz = (cv - cm) / csd if csd > 0 else np.zeros_like(cv)
+        if kind == 'gev':
+            loc, scale, xi = (float(v[0]) for v in _gev_lmom_params(l1, l2, t3))
+            xi = float(np.clip(xi if np.isfinite(xi) else 0.0, -0.4, 0.4))
+            if not np.isfinite(_gev_nll([loc, np.log(scale), xi], s, cz, False, False)):
+                xi = 0.0  # the Gumbel start is always feasible
+            ps, fs = _nm(lambda p: _gev_nll(p, s, cz, False, False), [loc, np.log(scale), xi],
+                         [0.1 * scale, 0.1, 0.05])
+            start = [ps[0]] + ([0.0] if tl else []) + [ps[1]] + ([0.0] if ts else []) + [ps[2]]
+            steps = [0.1 * scale] + ([0.1 * scale] if tl else []) + [0.1] + ([0.05] if ts else []) + [0.05]
+            pn, fn = _nm(lambda p: _gev_nll(p, s, cz, tl, ts), start, steps)
+        else:
+            scale, xi = (float(v[0]) for v in _gpd_lmom_params(l1, l2))
+            xi = float(np.clip(xi if np.isfinite(xi) else 0.0, -0.4, 0.4))
+            if not np.isfinite(_gpd_nll([np.log(scale), xi], s, cz, False)):
+                xi = 0.0  # the exponential start is always feasible
+            ps, fs = _nm(lambda p: _gpd_nll(p, s, cz, False), [np.log(scale), xi], [0.1, 0.05])
+            start = [ps[0]] + ([0.0] if ts else []) + [ps[1]]
+            pn, fn = _nm(lambda p: _gpd_nll(p, s, cz, ts), start, [0.1] + ([0.05] if ts else []) + [0.05])
+        if not (np.isfinite(fs) and np.isfinite(fn)):
+            out[i, width - 4] = 3
+            continue
+        if fn > fs:  # the stationary optimum is a point of the non-stationary model
+            pn, fn = np.array(start, float), fs
+        # Back to covariate units: a + b z with z = (c - cm) / csd is (a - b cm / csd) + (b / csd) c
+        inv = 1.0 / csd if csd > 0 else 0.0
+        if kind == 'gev':
+            mu0, j = pn[0], 1
+            mu1 = pn[j] * inv if tl else 0.0
+            j += int(tl)
+            phi0 = pn[j]
+            phi1 = pn[j + 1] * inv if ts else 0.0
+            out[i, :5] = [mu0 - mu1 * cm, mu1, phi0 - phi1 * cm, phi1, pn[-1]]
+        else:
+            phi1 = pn[1] * inv if ts else 0.0
+            out[i, :3] = [pn[0] - phi1 * cm, phi1, pn[-1]]
+        out[i, width - 4] = 0
+        out[i, width - 3:] = [fn, fs, ps[-1]]
+    return out.reshape(lead + (width,))
+
+
+def _covariate_on(cov, times):
+    """
+    Covariate values at the given time coordinate (a DataArray with a 'time' dimension).
+
+    'year' gives the decimal year. A DataArray with a 'time' dimension (and optionally lat/lon)
+    is taken at matching time steps when they all exist, otherwise averaged per calendar year
+    and assigned by year (annual covariates such as CO2 or a climate index).
+    """
+    if isinstance(cov, str):
+        if cov != 'year':
+            raise ValueError("A string covariate must be 'year'.")
+        return (times.dt.year + (times.dt.dayofyear - 0.5) / 365.25).astype(float)
+    if not isinstance(cov, xr.DataArray) or 'time' not in cov.dims:
+        raise ValueError("covariate must be 'year' or a DataArray with a 'time' dimension.")
+    cov = cov.astype(float)
+    if bool(np.isin(times.values, cov['time'].values).all()):
+        return cov.sel(time=times.values).assign_coords(time=times.values)
+    by_year = cov.groupby('time.year').mean('time')
+    yrs = times.dt.year.values
+    have = np.isin(yrs, by_year['year'].values)
+    vals = by_year.reindex(year=np.where(have, yrs, by_year['year'].values[0]))
+    vals = vals.where(xr.DataArray(have, dims='year')).rename(year='time').assign_coords(time=times.values)
+    return vals
+
+
+def _check_trend(trend, kind):
+    trend = tuple(trend) if not isinstance(trend, str) else (trend,)
+    allowed = ('location', 'scale') if kind == 'gev' else ('scale',)
+    bad = [t for t in trend if t not in allowed]
+    if bad or not trend:
+        raise ValueError(f"trend must be a non-empty subset of {allowed} for {kind.upper()}, got {trend}.")
+    return 'location' in trend, 'scale' in trend
+
+
+def _ns_finish(ds, k_extra, n, attrs):
+    """Adds information criteria and the likelihood-ratio test to a non-stationary fit."""
+    from scipy.stats import chi2
+    k_stat = attrs.pop('_k_stationary')
+    k_ns = k_stat + k_extra
+    ds['aic'] = 2 * ds['nll'] + 2 * k_ns
+    ds['aic_stationary'] = 2 * ds['nll_stationary'] + 2 * k_stat
+    ds['bic'] = 2 * ds['nll'] + k_ns * np.log(n)
+    ds['bic_stationary'] = 2 * ds['nll_stationary'] + k_stat * np.log(n)
+    lr = (2 * (ds['nll_stationary'] - ds['nll'])).clip(min=0)
+    ds['lr_pvalue'] = xr.apply_ufunc(chi2.sf, lr, k_extra, dask='allowed')
+    ds['lr_pvalue'].attrs = {'long_name': f'likelihood-ratio test p-value against the stationary fit ({k_extra} df)'}
+    ds['aic'].attrs = {'long_name': 'AIC of the non-stationary fit'}
+    ds['aic_stationary'].attrs = {'long_name': 'AIC of the stationary maximum-likelihood fit'}
+    ds.attrs.update(attrs)
+    return ds
+
+
+def fit_gev_ns(
+    block_values,
+    covariate='year',
+    trend=('location',),
+    tail='upper',
+    min_years=30,
+    var_name=None,
+):
+    """
+    Non-stationary GEV fitted per cell by maximum likelihood, with the location and/or the
+    log-scale linear in a covariate and a constant shape, compared with the stationary MLE fit.
+
+    location(c) = location0 + location1 * c and scale(c) = exp(log_scale0 + log_scale1 * c).
+
+    :param block_values: xarray DataArray (or Dataset, or path) with one value per block along
+        'time' (e.g. from block_extremes)
+    :param covariate: 'year' (decimal year of each block, default) or a DataArray with a 'time'
+        dimension (a global series such as CO2 or a climate index, or a per-cell field); taken
+        at the block time steps when present, otherwise averaged per year and matched by year
+    :param trend: tuple with 'location' and/or 'scale' (default ('location',))
+    :param tail: string, 'upper' (default) or 'lower' (GEV of the negated block minima)
+    :param min_years: integer, minimum number of complete (value, covariate) pairs (default 30:
+        each trend parameter is estimated from the same short record)
+    :param var_name: string, variable name when block_values is a Dataset or a path
+    :return: xarray Dataset with location0, location1, log_scale0, log_scale1, shape, n, status,
+        nll, nll_stationary, shape_stationary, aic, aic_stationary, bic, bic_stationary and
+        lr_pvalue; for tail='lower' the parameters describe the GEV of -x
+    """
+    _check(tail, 'mle')
+    tl, ts = _check_trend(trend, 'gev')
+    da = _time_chunked(_as_dataarray(block_values, var_name))
+    sign = 1.0 if tail == 'upper' else -1.0
+    cv = _covariate_on(covariate, da['time']).broadcast_like(da).astype(da.dtype if da.dtype == np.float32 else float)
+    cv = _time_chunked(cv.chunk(dict(da.chunksizes)) if da.chunks is not None else cv)
+    names = ['location0', 'location1', 'log_scale0', 'log_scale1', 'shape', 'n', 'status', 'nll',
+             'nll_stationary', 'shape_stationary']
+    raw = xr.apply_ufunc(_ns_kernel, sign * da, cv, 'gev', tl, ts, int(min_years),
+                         input_core_dims=[['time'], ['time'], [], [], [], []], output_core_dims=[['param']],
+                         dask='parallelized', output_dtypes=[float],
+                         dask_gufunc_kwargs={'output_sizes': {'param': len(names)}})
+    ds = _params_dataset(raw, names, da, {})
+    return _ns_finish(ds, int(tl) + int(ts), ds['n'], {
+        '_k_stationary': 3, 'distribution': 'GEV', 'tail': tail, 'method': 'mle', 'stationary': 'no',
+        'trend': ','.join(t for t, f in (('location', tl), ('scale', ts)) if f),
+        'covariate': covariate if isinstance(covariate, str) else str(covariate.name),
+        'min_years': int(min_years)})
+
+
+def gev_return_levels_ns(params, return_periods, at):
+    """
+    Effective return levels of a non-stationary GEV fit at given covariate values.
+
+    The effective T-year level at covariate value c is the GEV quantile at 1 - 1/T with the
+    parameters of c: the level whose exceedance probability is 1/T in a year with that
+    covariate value. It is not a T-year level over a period in which c changes.
+
+    :param params: xarray Dataset from fit_gev_ns
+    :param return_periods: list of return periods in blocks, each > 1
+    :param at: list of covariate values (e.g. years [1990, 2020]) or a DataArray with a
+        'covariate' dimension (and optionally lat/lon, for a per-cell covariate)
+    :return: xarray DataArray (covariate, return_period, ...), in the units of the data
+    """
+    rp = np.atleast_1d(np.asarray(return_periods, dtype=float))
+    if np.any(rp <= 1):
+        raise ValueError('Return periods must be > 1.')
+    sign = -1.0 if params.attrs.get('tail', 'upper') == 'lower' else 1.0
+    c = at if isinstance(at, xr.DataArray) else xr.DataArray(np.atleast_1d(np.asarray(at, float)), dims='covariate',
+                                                               coords={'covariate': np.atleast_1d(np.asarray(at, float))})
+    rpd = xr.DataArray(rp, dims='return_period', coords={'return_period': rp})
+    loc = params['location0'] + params['location1'] * c
+    scale = np.exp(params['log_scale0'] + params['log_scale1'] * c)
+    rl = sign * xr.apply_ufunc(_gev_quantile, 1.0 - 1.0 / rpd, loc, scale, params['shape'], dask='allowed')
+    rl = rl.transpose('covariate', 'return_period', ...)
+    rl.name = 'return_level'
+    return rl
+
+
+def _qreg_line(x, c, q):
+    """Linear quantile regression x ~ a + b c per sample (last axis), by Nelder-Mead on the check loss."""
+    lead = x.shape[:-1]
+    xf = x.reshape(-1, x.shape[-1]).astype(float)
+    cf = np.broadcast_to(c, x.shape).reshape(-1, x.shape[-1]).astype(float)
+    out = np.full((xf.shape[0], 2), np.nan)
+    for i in range(xf.shape[0]):
+        ok = np.isfinite(xf[i]) & np.isfinite(cf[i])
+        if ok.sum() < 10:
+            continue
+        s, cv = xf[i][ok], cf[i][ok]
+        cm, csd = cv.mean(), cv.std()
+        cz = (cv - cm) / csd if csd > 0 else np.zeros_like(cv)
+
+        def loss(p):
+            r = s - p[0] - p[1] * cz
+            return float(np.sum(r * (q - (r < 0))))
+        a0 = float(np.quantile(s, q))
+        spread = float(np.quantile(s, 0.9) - np.quantile(s, 0.1)) or 1.0
+        p, _ = _nm(loss, [a0, 0.0], [0.05 * spread, 0.05 * spread])
+        b = p[1] / csd if csd > 0 else 0.0
+        out[i] = [p[0] - b * cm, b]
+    return out.reshape(lead + (2,))
+
+
+def _ns_pot_kernel(x, c, u_in, q, run_length, ts, min_n, spy):
+    """Threshold (constant or quantile line in c), declustering and non-stationary GPD per tile."""
+    if q is not None and u_in is None:
+        line = _qreg_line(x, c, q)
+    elif q is not None:
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', RuntimeWarning)
+            u0 = np.nanquantile(x, q, axis=-1)
+        line = np.stack([u0, np.zeros_like(u0)], axis=-1)
+    else:
+        u0 = np.broadcast_to(u_in, x.shape[:-1]).astype(float)
+        line = np.stack([u0, np.zeros_like(u0)], axis=-1)
+    ut = line[..., :1] + line[..., 1:] * c
+    peaks = _decluster_kernel(x - ut, np.zeros(x.shape[:-1]), run_length)
+    cp = np.where(np.isfinite(peaks), c, np.nan)
+    fit = _ns_kernel(peaks, cp, 'gpd', False, ts, min_n)
+    years = (np.isfinite(x) & np.isfinite(c)).sum(axis=-1) / spy
+    return np.concatenate([fit, line, years[..., None]], axis=-1)
+
+
+def fit_gpd_ns(
+    var,
+    covariate='year',
+    threshold='q0.95',
+    threshold_trend=True,
+    run_length=1,
+    tail='upper',
+    min_excesses=50,
+    var_name=None,
+):
+    """
+    Non-stationary peaks over threshold per cell: GPD log-scale linear in a covariate, constant
+    shape, by maximum likelihood, compared with the stationary MLE fit on the same excesses.
+
+    With threshold_trend=True and a 'q<p>' threshold, the threshold follows the covariate as a
+    per-cell linear quantile regression u(c) = threshold0 + threshold1 * c, so that the
+    exceedance rate stays close to 1 - p throughout and a constant cluster rate is a fair
+    assumption. With a fixed threshold, a trend in the bulk of the distribution changes the
+    exceedance rate, which this model holds constant.
+
+    :param var: xarray DataArray or Dataset with a time dimension, or a NetCDF path or glob
+    :param covariate: 'year' (decimal year, default) or a DataArray with a 'time' dimension,
+        see fit_gev_ns
+    :param threshold: 'q<p>' (default 'q0.95'), a number or a DataArray on the grid
+    :param threshold_trend: boolean, quantile-regression threshold (only with 'q<p>')
+    :param run_length: integer >= 0, see decluster
+    :param tail: string, 'upper' (default) or 'lower' (deficits below the threshold)
+    :param min_excesses: integer, minimum number of cluster peaks (default 50)
+    :param var_name: string, variable name when var is a Dataset or a path
+    :return: xarray Dataset with threshold0, threshold1 (data units), log_scale0, log_scale1,
+        shape, n, rate (clusters per year), years, status, nll, nll_stationary,
+        shape_stationary, aic, aic_stationary, bic, bic_stationary and lr_pvalue
+    """
+    _check(tail, 'mle')
+    _, ts = _check_trend(('scale',), 'gpd')
+    da = _time_chunked(_as_dataarray(var, var_name))
+    sign = 1.0 if tail == 'upper' else -1.0
+    cv = _covariate_on(covariate, da['time']).broadcast_like(da).astype(da.dtype if da.dtype == np.float32 else float)
+    cv = _time_chunked(cv.chunk(dict(da.chunksizes)) if da.chunks is not None else cv)
+    q = None
+    u_in = None
+    if isinstance(threshold, str):
+        if not threshold.startswith('q'):
+            raise ValueError("A string threshold must read 'q<p>', e.g. 'q0.95'.")
+        q = float(threshold[1:])
+        q = q if tail == 'upper' else 1.0 - q
+    else:
+        if threshold_trend:
+            raise ValueError("threshold_trend=True needs a 'q<p>' threshold.")
+        u_in = sign * xr.broadcast(xr.DataArray(threshold) if not isinstance(threshold, xr.DataArray) else threshold,
+                                   da.isel(time=0, drop=True))[0]
+    spy = float(_steps_per_year(da))
+    tt = bool(threshold_trend)
+    x = da if sign > 0 else -da
+    names = ['log_scale0', 'log_scale1', 'shape', 'n', 'status', 'nll', 'nll_stationary', 'shape_stationary',
+             'threshold0', 'threshold1', 'years']
+    if u_in is None:
+        func = lambda a, b: _ns_pot_kernel(a, b, None if tt else 0.0, q, int(run_length), ts,  # noqa: E731
+                                           int(min_excesses), spy)
+        raw = xr.apply_ufunc(func, x, cv, input_core_dims=[['time'], ['time']], output_core_dims=[['param']],
+                             dask='parallelized', output_dtypes=[float],
+                             dask_gufunc_kwargs={'output_sizes': {'param': len(names)}})
+    else:
+        func = lambda a, b, u: _ns_pot_kernel(a, b, u, None, int(run_length), ts,  # noqa: E731
+                                              int(min_excesses), spy)
+        raw = xr.apply_ufunc(func, x, cv, u_in, input_core_dims=[['time'], ['time'], []],
+                             output_core_dims=[['param']], dask='parallelized', output_dtypes=[float],
+                             dask_gufunc_kwargs={'output_sizes': {'param': len(names)}})
+    ds = _params_dataset(raw, names, da, {})
+    ds['threshold0'] = sign * ds['threshold0']
+    ds['threshold1'] = sign * ds['threshold1']
+    ds['rate'] = (ds['n'] / ds['years']).where(ds['status'] == 0)
+    return _ns_finish(ds, 1, ds['n'], {
+        '_k_stationary': 2, 'distribution': 'GPD', 'tail': tail, 'method': 'mle', 'stationary': 'no',
+        'trend': 'scale', 'threshold_trend': 'yes' if (tt and q is not None) else 'no',
+        'covariate': covariate if isinstance(covariate, str) else str(covariate.name),
+        'threshold_spec': str(threshold), 'run_length': int(run_length), 'min_excesses': int(min_excesses),
+        'excess_definition': 'x - threshold(c)' if tail == 'upper' else 'threshold(c) - x'})
+
+
+def gpd_return_levels_ns(params, return_periods, at):
+    """
+    Effective return levels of a non-stationary POT/GPD fit at given covariate values:
+    threshold(c) + the GPD quantile with scale(c) at exceedance probability 1/(rate T) per
+    cluster (rate held constant), in the units of the data.
+
+    :param params: xarray Dataset from fit_gpd_ns
+    :param return_periods: list of return periods in years, each > 1
+    :param at: list of covariate values or a DataArray with a 'covariate' dimension
+    :return: xarray DataArray (covariate, return_period, ...)
+    """
+    rp = np.atleast_1d(np.asarray(return_periods, dtype=float))
+    if np.any(rp <= 1):
+        raise ValueError('Return periods must be > 1.')
+    sign = -1.0 if params.attrs.get('tail', 'upper') == 'lower' else 1.0
+    c = at if isinstance(at, xr.DataArray) else xr.DataArray(np.atleast_1d(np.asarray(at, float)), dims='covariate',
+                                                               coords={'covariate': np.atleast_1d(np.asarray(at, float))})
+    rpd = xr.DataArray(rp, dims='return_period', coords={'return_period': rp})
+    with np.errstate(divide='ignore', invalid='ignore'):
+        pe = 1.0 - 1.0 / (params['rate'] * rpd)
+    pe = pe.where(pe > 0)
+    scale = np.exp(params['log_scale0'] + params['log_scale1'] * c)
+    y = xr.apply_ufunc(_gpd_quantile, pe, scale, params['shape'], dask='allowed')
+    rl = params['threshold0'] + params['threshold1'] * c + sign * y
+    rl = rl.transpose('covariate', 'return_period', ...)
+    rl.name = 'return_level'
+    return rl
+
+
 _MEMORY_FACTOR = 10.0  # measured ~7.4 x the band input (float32) for POT on ERA5, plus a margin
+_MEMORY_FACTOR_NS = 16.0  # with a covariate: cgroup peak 24.9 GB for 1.6 GB bands (ERA5 Europe, 1950-2024)
 _RL_ARGS = ('return_periods', 'approach', 'tail', 'method', 'block', 'block_fun', 'months', 'year_start',
             'min_coverage', 'min_years', 'threshold', 'run_length', 'min_excesses', 'n_boot', 'ci', 'seed',
-            'bounds', 'chunks', 'ncores', 'scheduler', 'out_file', 'overwrite', 'verbose')
+            'bounds', 'chunks', 'ncores', 'scheduler', 'out_file', 'overwrite', 'verbose',
+            'covariate', 'trend', 'at', 'threshold_trend')
 
 
-def _plan_lat_bands(da, max_memory_gb, n_blocks, verbose=False):
+def _plan_lat_bands(da, max_memory_gb, n_blocks, verbose=False, factor=_MEMORY_FACTOR):
     """
     Splits the latitude axis of da into bands of contiguous indices: n_blocks bands, or the
-    fewest for which _MEMORY_FACTOR x (time x lat x lon x 4 bytes of one band) <= max_memory_gb.
+    fewest for which factor x (time x lat x lon x 4 bytes of one band) <= max_memory_gb.
     """
     nlat = da.sizes['lat']
     if n_blocks is None:
         gb = da.size * 4 / 1e9
-        n_blocks = int(np.ceil(_MEMORY_FACTOR * gb / float(max_memory_gb)))
+        n_blocks = int(np.ceil(factor * gb / float(max_memory_gb)))
         if verbose:
-            print(f'  ... input of ~{gb:.2f} GB, estimated peak ~{_MEMORY_FACTOR * gb:.1f} GB: '
+            print(f'  ... input of ~{gb:.2f} GB, estimated peak ~{factor * gb:.1f} GB: '
                   f'{max(1, n_blocks)} latitude band(s) for a budget of {max_memory_gb} GB')
     n_blocks = max(1, min(int(n_blocks), nlat))
     return [idx for idx in np.array_split(np.arange(nlat), n_blocks)]
@@ -789,6 +1207,10 @@ def _tiled_return_levels(da, args, bands, verbose=False):
         a = dict(base, var=da.isel(lat=idx))
         if isinstance(thr, xr.DataArray) and 'lat' in thr.dims:
             a['threshold'] = thr.sel(lat=da['lat'].values[idx])
+        for k in ('covariate', 'at'):
+            v = args.get(k)
+            if isinstance(v, xr.DataArray) and 'lat' in v.dims:
+                a[k] = v.sel(lat=da['lat'].values[idx])
         return a
 
     if out_file is None:
@@ -841,6 +1263,34 @@ def _join_bands(parts):
     return ds
 
 
+def _assemble_stationary(raw, names, rp, sign, kind, n_boot, u=None, years=None):
+    """Splits the stacked kernel output of a stationary fit into a Dataset of parameters and levels."""
+    nrp = len(rp)
+    ds = xr.Dataset({nm: raw.isel(param=i, drop=True) for i, nm in enumerate(names)})
+
+    def block_of(j):
+        a = raw.isel(param=slice(len(names) + j * nrp, len(names) + (j + 1) * nrp))
+        return sign * a.rename(param='return_period').assign_coords({'return_period': rp})
+
+    if kind == 'gpd':
+        ds['threshold'] = u
+        ds['years'] = years
+        ds['rate'] = (ds['n'] / ds['years']).where(ds['status'] == 0)
+        ds['return_level'] = ds['threshold'] + block_of(0)
+        if n_boot > 0:
+            lo, hi = ds['threshold'] + block_of(1), ds['threshold'] + block_of(2)
+    else:
+        ds['return_level'] = block_of(0)
+        if n_boot > 0:
+            lo, hi = block_of(1), block_of(2)
+    if n_boot > 0:
+        if sign < 0:
+            lo, hi = hi, lo
+        ds['return_level_lower'] = lo
+        ds['return_level_upper'] = hi
+    return ds
+
+
 def return_levels(
     var=None,
     return_periods=(10, 20, 50, 100),
@@ -857,6 +1307,10 @@ def return_levels(
     threshold='q0.95',
     run_length=1,
     min_excesses=30,
+    covariate=None,
+    trend=None,
+    at=None,
+    threshold_trend=True,
     n_boot=0,
     ci=0.9,
     seed=0,
@@ -895,6 +1349,17 @@ def return_levels(
     :param threshold: number, DataArray or 'q<p>', POT threshold (approach='gpd')
     :param run_length: integer >= 0, POT declustering run length (approach='gpd')
     :param min_excesses: integer, minimum cluster peaks for a GPD fit
+    :param covariate: None (stationary fit, default), 'year' or a DataArray with a 'time'
+        dimension (global series or per-cell field): fits a non-stationary model by maximum
+        likelihood (see fit_gev_ns and fit_gpd_ns) and returns effective return levels at the
+        covariate values in `at`, with AIC, BIC and a likelihood-ratio test against the
+        stationary MLE fit. method and n_boot do not apply
+    :param trend: tuple, parameters linear in the covariate: 'location' and/or 'scale' for
+        approach='gev' (default ('location',)), ('scale',) for approach='gpd'
+    :param at: list of covariate values (e.g. years) at which effective return levels are
+        given; required with a covariate
+    :param threshold_trend: boolean, with a covariate and approach='gpd', let a 'q<p>'
+        threshold follow the covariate by quantile regression (default True)
     :param n_boot: integer, nonparametric bootstrap replicates for the intervals of the return
         levels and of the shape (0, default, gives none). For approach='gpd' the cluster peaks
         are resampled with the rate held fixed. With method='mle' each replicate is a full
@@ -914,8 +1379,9 @@ def return_levels(
         when reading from files (see spi); bbox is given in the chosen convention
     :param max_memory_gb: optional float; split the domain into latitude bands processed one
         after the other so that the estimated peak memory of each band (about
-        _MEMORY_FACTOR times its input as float32) stays within this budget. Mainly useful
-        for approach='gpd', which holds the whole series of a band in memory
+        _MEMORY_FACTOR times its input as float32, _MEMORY_FACTOR_NS with a covariate) stays
+        within this budget. Mainly useful for approach='gpd', which holds the whole series of
+        a band in memory
     :param n_blocks: optional integer; number of latitude bands (overrides max_memory_gb).
         Cells are independent, so results equal a single-piece run. With out_file, bands are
         written to <out_file stem>_blocks/ with '.done' markers so that a rerun resumes
@@ -924,7 +1390,8 @@ def return_levels(
     :param verbose: boolean, if True prints progress
     :return: xarray Dataset with 'return_level' (return_period, ...), the fitted parameters,
         'n', 'status' and, with n_boot > 0, 'return_level_lower', 'return_level_upper',
-        'shape_lower' and 'shape_upper'
+        'shape_lower' and 'shape_upper'; with a covariate, 'return_level' has a leading
+        'covariate' dimension and the non-stationary parameters and criteria are returned
     """
     from .indices import _resolve_scheduler, _default_chunks, _n_workers
 
@@ -936,6 +1403,13 @@ def return_levels(
     rp = np.atleast_1d(np.asarray(return_periods, dtype=float))
     if np.any(rp <= 1):
         raise ValueError('Return periods must be > 1.')
+    if covariate is not None:
+        if n_boot > 0:
+            raise ValueError('Bootstrap intervals are not available for non-stationary fits: use n_boot=0 '
+                             'and report the likelihood-ratio test and information criteria.')
+        if at is None:
+            raise ValueError("A non-stationary fit needs `at`, the covariate values of the return levels.")
+        trend = trend or (('location',) if approach == 'gev' else ('scale',))
     # Reading...
     da = _as_dataarray(var, var_name, bbox=bbox, tbox=tbox, centred=centred)
     if isinstance(var, (xr.DataArray, xr.Dataset)) and (bbox is not None or tbox is not None or centred is not None):
@@ -943,7 +1417,8 @@ def return_levels(
         da = _load_var_data(da, bbox=bbox, tbox=tbox, centred=centred)
     # Processing the domain in latitude bands when a memory budget or a band count is given
     if not _in_block and (n_blocks is not None or max_memory_gb is not None):
-        bands = _plan_lat_bands(da, max_memory_gb, n_blocks, verbose)
+        bands = _plan_lat_bands(da, max_memory_gb, n_blocks, verbose,
+                                factor=_MEMORY_FACTOR if covariate is None else _MEMORY_FACTOR_NS)
         if len(bands) > 1:
             return _tiled_return_levels(da, args, bands, verbose)
     sign = 1.0 if tail == 'upper' else -1.0
@@ -973,7 +1448,16 @@ def return_levels(
         sample = sample.chunk(chunks).chunk({'time': -1})
         nrp = len(rp)
         names = pnames + ['n', 'status'] + (['shape_lower', 'shape_upper'] if n_boot > 0 else [])
-        if kind == 'gpd':
+        if covariate is not None:
+            base = da.chunk(chunks).chunk({'time': -1})
+            if kind == 'gev':
+                ds = fit_gev_ns(base, covariate, trend=trend, tail=tail, min_years=min_n).compute()
+                ds['return_level'] = gev_return_levels_ns(ds, rp, at)
+            else:
+                ds = fit_gpd_ns(base, covariate, threshold=threshold, threshold_trend=threshold_trend,
+                                run_length=run_length, tail=tail, min_excesses=min_n).compute()
+                ds['return_level'] = gpd_return_levels_ns(ds, rp, at)
+        elif kind == 'gpd':
             raw, u, years = _pot_apply(sample, threshold, run_length, tail, method, min_n, probs=probs,
                                        n_boot=n_boot, ci=ci, seed=seed)
             tmp = xr.Dataset({'raw': raw, 'u': u, 'years': years}).compute()
@@ -987,59 +1471,52 @@ def return_levels(
                                  dask_gufunc_kwargs={'output_sizes': {'param': width}})
             raw = raw.compute()
     # Assembling...
-    ds = xr.Dataset({nm: raw.isel(param=i, drop=True) for i, nm in enumerate(names)})
-    rpc = {'return_period': rp}
-
-    def block_of(j):
-        a = raw.isel(param=slice(len(names) + j * nrp, len(names) + (j + 1) * nrp))
-        return sign * a.rename(param='return_period').assign_coords(rpc)
-
-    if kind == 'gpd':
-        ds['threshold'] = u
-        ds['years'] = years
-        ds['rate'] = (ds['n'] / ds['years']).where(ds['status'] == 0)
-        ds['return_level'] = ds['threshold'] + block_of(0)
-        if n_boot > 0:
-            lo, hi = ds['threshold'] + block_of(1), ds['threshold'] + block_of(2)
-    else:
-        ds['return_level'] = block_of(0)
-        if n_boot > 0:
-            lo, hi = block_of(1), block_of(2)
-    if n_boot > 0:
-        if sign < 0:
-            lo, hi = hi, lo
-        ds['return_level_lower'] = lo
-        ds['return_level_upper'] = hi
+    if covariate is None:
+        ds = _assemble_stationary(raw, names, rp, sign, kind, n_boot, u if kind == 'gpd' else None,
+                                  years if kind == 'gpd' else None)
+    ns_attrs = dict(ds.attrs) if covariate is not None else {}
     if bounds is not None:
         lb, ub = bounds
         rlv = [v for v in ('return_level', 'return_level_lower', 'return_level_upper') if v in ds]
         hit = xr.zeros_like(ds['status'], dtype=bool)
         for v in rlv:
+            red = [d for d in ('return_period', 'covariate') if d in ds[v].dims]
             if lb is not None:
-                hit = hit | (ds[v] < lb).any('return_period')
+                hit = hit | (ds[v] < lb).any(red)
                 ds[v] = ds[v].where(~(ds[v] < lb), lb)
             if ub is not None:
-                hit = hit | (ds[v] > ub).any('return_period')
+                hit = hit | (ds[v] > ub).any(red)
                 ds[v] = ds[v].where(~(ds[v] > ub), ub)
         ds['clamped'] = hit.where(ds['status'] == 0).fillna(0).astype('int8')
         ds['clamped'].attrs = {'long_name': '1 where a return level or bound was clamped to the physical bounds'}
-    ds = ds.transpose('return_period', ...)
+    ds = ds.transpose(*[d for d in ('covariate', 'return_period') if d in ds.dims], ...)
     ds['status'] = ds['status'].astype('int8')
     ds['n'] = ds['n'].astype('int32')
     units = da.attrs.get('units', '')
     rp_units = 'months' if (approach == 'gev' and block == 'month') else 'years'
     ds['return_period'].attrs = {'long_name': 'return period', 'units': rp_units}
-    ds['return_level'].attrs = {'long_name': f'{rp_units[:-1]}ly return level ({tail} tail)', 'units': units}
+    ds['return_level'].attrs = {'long_name': f'{rp_units[:-1]}ly return level ({tail} tail)'
+                                + (', effective at the covariate value' if covariate is not None else ''),
+                                'units': units}
     ds['shape'].attrs = {'long_name': 'shape parameter xi (positive: heavy upper tail of the fitted variable)'}
     ds['status'].attrs = {'long_name': 'fit status', 'flag_values': '0 1 2 3',
                           'flag_meanings': 'fitted too_few_values constant_sample fit_failed'}
     ds['n'].attrs = {'long_name': 'number of block extremes' if kind == 'gev' else 'number of cluster peaks'}
     ds.attrs = {
         'title': f"Return levels by {'block extremes and GEV' if kind == 'gev' else 'peaks over threshold and GPD'}",
-        'distribution': kind.upper(), 'tail': tail, 'method': method, 'stationary': 'yes',
+        'distribution': kind.upper(), 'tail': tail, 'method': method if covariate is None else 'mle',
+        'stationary': 'yes' if covariate is None else 'no',
         'note': ('Stationary fit assuming independent, identically distributed extremes. Return levels well '
-                 'beyond the record length are extrapolations driven by the shape parameter.'),
+                 'beyond the record length are extrapolations driven by the shape parameter.')
+        if covariate is None else
+        ('Non-stationary fit: parameters linear in the covariate, independent extremes. Effective return '
+         'levels hold for a year with the given covariate value. Compare aic with aic_stationary and '
+         'report both; a time trend extrapolated beyond the record carries no physical justification.'),
     }
+    for k in ('trend', 'covariate', 'threshold_trend'):
+        if k in ns_attrs:
+            ds.attrs[k] = ns_attrs[k]
+
     if kind == 'gev':
         ds.attrs.update({'block': str(block), 'block_function': str(block_fun or ('max' if tail == 'upper' else 'min')),
                          'block_year_start': int(year_start), 'min_years': int(min_years),
