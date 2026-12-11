@@ -223,3 +223,128 @@ write.table(op, a[4], sep = ",", row.names = FALSE, col.names = FALSE)
     np.testing.assert_allclose(sc, op[:, 1], rtol=1e-10)
     np.testing.assert_allclose(-xi, op[:, 2], rtol=1e-10, atol=1e-12)
     np.testing.assert_allclose(xe._gpd_quantile(f, sc[:, None], xi[:, None]), op[:, 3:], rtol=1e-10)
+
+
+# --------------------------------------------------------------------------------
+# Non-stationary fits
+# --------------------------------------------------------------------------------
+def _ns_gev_sample(ny=80, nlat=3, nlon=4, mu1=0.2, phi1=0.005, xi=0.1, seed=3):
+    yrs = np.arange(1941, 1941 + ny).astype(float)
+    c = yrs - yrs.mean()
+    x = st.genextreme.rvs(-xi, loc=(50 + mu1 * c)[:, None, None], scale=np.exp(np.log(10) + phi1 * c)[:, None, None],
+                          size=(ny, nlat, nlon), random_state=np.random.default_rng(seed))
+    return _annual(x, start=1941), yrs.mean()
+
+
+def test_ns_gev_recovers_trend_and_prefers_it():
+    da, ym = _ns_gev_sample(ny=150, nlat=4, nlon=5)
+    f = xe.fit_gev_ns(da, "year", trend=("location", "scale"))
+    assert (f.status == 0).all()
+    assert abs(float(f.location1.mean()) - 0.2) < 0.02
+    assert abs(float(f.log_scale1.mean()) - 0.005) < 0.0025
+    loc_mid = f.location0 + f.location1 * (ym + 0.5 / 365.25)
+    assert abs(float(loc_mid.mean()) - 50) < 1.0
+    assert (f.aic < f.aic_stationary).all() and (f.nll <= f.nll_stationary + 1e-9).all()
+    rl = xe.gev_return_levels_ns(f, [10, 100], at=[1960, 2060])
+    assert rl.dims[:2] == ("covariate", "return_period")
+    assert (rl.sel(covariate=2060) > rl.sel(covariate=1960)).all()
+
+
+def test_ns_gev_stationary_null_and_lower_tail():
+    x = st.genextreme.rvs(-0.1, loc=20, scale=4, size=(60, 4, 5), random_state=np.random.default_rng(5))
+    da = _annual(x, start=1961)
+    f = xe.fit_gev_ns(da, "year")
+    assert (f.nll <= f.nll_stationary + 1e-9).all()
+    assert float((f.lr_pvalue < 0.05).mean()) <= 0.2
+    lo = xe.fit_gev_ns(-da, "year", tail="lower")
+    for v in ("location0", "location1", "shape", "nll"):
+        np.testing.assert_allclose(lo[v], f[v], rtol=1e-6, atol=1e-8)
+    np.testing.assert_allclose(xe.gev_return_levels_ns(lo, [20], [1990]), -xe.gev_return_levels_ns(f, [20], [1990]), rtol=1e-6)
+
+
+def test_ns_covariate_annual_and_per_cell():
+    da, _ = _ns_gev_sample(ny=60, nlat=2, nlon=2, phi1=0.0)
+    yr = xr.DataArray(da.time.dt.year.values.astype(float), dims="time", coords={"time": da.time}, name="yr")
+    a = xe.fit_gev_ns(da, yr)
+    b = xe.fit_gev_ns(da, "year")
+    np.testing.assert_allclose(a.location1, b.location1, rtol=1e-4)
+    # an annual covariate on mid-year dates is matched by year; a per-cell field is used cell by cell
+    yr_mid = yr.assign_coords(time=pd.to_datetime([f"{int(y)}-07-01" for y in yr.values]))
+    np.testing.assert_allclose(xe.fit_gev_ns(da, yr_mid).location1, a.location1, rtol=1e-6)
+    per_cell = (yr * xr.DataArray([[1.0, 2.0], [1.0, 2.0]], dims=("lat", "lon"), coords={"lat": da.lat, "lon": da.lon}))
+    c = xe.fit_gev_ns(da, per_cell)
+    np.testing.assert_allclose(c.location1.isel(lon=1) * 2, a.location1.isel(lon=1), rtol=1e-4)
+
+
+def test_ns_gpd_scale_trend_and_quantile_threshold():
+    rng = np.random.default_rng(7)
+    t = pd.date_range("1961-01-01", "2020-12-31", freq="D")
+    yr = np.asarray(t.year + t.dayofyear / 365.25)
+    sig = np.exp(np.log(5) + 0.01 * (yr - 1990))
+    y = st.expon.rvs(scale=2, size=(len(t), 3, 3), random_state=rng)
+    exc = rng.random((len(t), 3, 3)) < 0.03
+    y = np.where(exc, 20 + st.genpareto.rvs(0.1, scale=sig[:, None, None], size=(len(t), 3, 3), random_state=rng), y)
+    da = _daily(y, "1961-01-01")
+    g = xe.fit_gpd_ns(da, "year", threshold=20.0, threshold_trend=False, run_length=0)
+    assert (g.status == 0).all() and abs(float(g.log_scale1.mean()) - 0.01) < 0.003
+    assert (g.aic < g.aic_stationary).all()
+    q = xe.fit_gpd_ns(da, "year", threshold="q0.98", run_length=1)
+    assert (q.status == 0).all() and np.isfinite(q.threshold1).all()
+    rl = xe.gpd_return_levels_ns(g, [10, 50], [1970, 2010])
+    assert (rl.sel(covariate=2010) > rl.sel(covariate=1970)).all()
+
+
+def test_ns_return_levels_one_call_and_bands():
+    da, _ = _ns_gev_sample(ny=50, nlat=4, nlon=2)
+    daily = da.reindex(time=pd.date_range(str(da.time.values[0])[:10], periods=50 * 365, freq="D"), method="ffill")
+    one = xe.return_levels(daily, [10, 50], approach="gev", covariate="year", at=[1950, 1990], ncores=1, scheduler="local")
+    two = xe.gev_return_levels_ns(xe.fit_gev_ns(xe.block_extremes(daily), "year"), [10, 50], [1950, 1990])
+    np.testing.assert_allclose(one.return_level, two.transpose(*one.return_level.dims), rtol=1e-8)
+    banded = xe.return_levels(daily, [10, 50], approach="gev", covariate="year", at=[1950, 1990], n_blocks=2,
+                              ncores=1, scheduler="local")
+    xr.testing.assert_allclose(one, banded)
+    assert one.attrs["stationary"] == "no" and "aic_stationary" in one
+    with pytest.raises(ValueError):
+        xe.return_levels(daily, [10], covariate="year", at=[1990], n_boot=10)
+    with pytest.raises(ValueError):
+        xe.return_levels(daily, [10], covariate="year")
+
+
+def _have_r_extremes():
+    if shutil.which("Rscript") is None:
+        return False
+    r = subprocess.run(["Rscript", "-e", "cat(requireNamespace('extRemes', quietly=TRUE))"], capture_output=True, text=True)
+    return r.stdout.strip() == "TRUE"
+
+
+@pytest.mark.skipif(not _have_r_extremes(), reason="R package extRemes not available")
+def test_ns_matches_r_extremes(tmp_path):
+    rng = np.random.default_rng(11)
+    yrs = np.arange(1951, 2021).astype(float)
+    x = st.genextreme.rvs(-0.15, loc=30 + 0.1 * (yrs - 1985), scale=np.exp(np.log(6) + 0.008 * (yrs - 1985)), random_state=rng)
+    t = pd.date_range("1961-01-01", "2010-12-31", freq="D")
+    c_d = np.asarray(t.year + (t.dayofyear - 0.5) / 365.25)
+    y = 10 + st.genpareto.rvs(0.1, scale=np.exp(np.log(4) + 0.01 * (c_d - 1985)), random_state=rng)
+    y = np.where(rng.random(len(t)) < 0.05, y, 5.0)
+    np.savetxt(tmp_path / "gev.csv", np.c_[x, yrs - 1985], delimiter=",")
+    np.savetxt(tmp_path / "gpd.csv", np.c_[y, c_d - 1985], delimiter=",")
+    script = f"""suppressMessages(library(extRemes))
+d <- read.csv("{tmp_path / 'gev.csv'}", header=FALSE); names(d) <- c("x", "c")
+f <- fevd(x, d, location.fun=~c, scale.fun=~c, use.phi=TRUE, type="GEV")
+g <- read.csv("{tmp_path / 'gpd.csv'}", header=FALSE); names(g) <- c("x", "c")
+h <- fevd(x, g, threshold=10, scale.fun=~c, use.phi=TRUE, type="GP")
+cat(f$results$par, f$results$value, h$results$par, h$results$value)"""
+    rv = np.array([float(v) for v in subprocess.run(["Rscript", "-e", script], capture_output=True, text=True).stdout.split()])
+    cov = xr.DataArray(yrs - 1985, dims="time", coords={"time": pd.to_datetime([f"{int(v)}-01-01" for v in yrs])})
+    f = xe.fit_gev_ns(xr.DataArray(x[:, None, None], dims=("time", "lat", "lon"), coords={"time": cov.time, "lat": [0], "lon": [0]}),
+                      cov, trend=("location", "scale")).squeeze()
+    py = np.array([float(f[k]) for k in ("location0", "location1", "log_scale0", "log_scale1", "shape", "nll")])
+    # extRemes may stop at a slightly worse optimum: require ours to be at least as good and close
+    assert py[-1] <= rv[5] + 1e-4
+    np.testing.assert_allclose(py[:5], rv[:5], rtol=2e-3, atol=2e-3)
+    covd = xr.DataArray(c_d - 1985, dims="time", coords={"time": t})
+    g = xe.fit_gpd_ns(xr.DataArray(y[:, None, None], dims=("time", "lat", "lon"), coords={"time": t, "lat": [0], "lon": [0]}),
+                      covd, threshold=10.0, threshold_trend=False, run_length=0, min_excesses=30).squeeze()
+    pg = np.array([float(g[k]) for k in ("log_scale0", "log_scale1", "shape", "nll")])
+    assert pg[-1] <= rv[9] + 1e-4
+    np.testing.assert_allclose(pg[:3], rv[6:9], rtol=2e-3, atol=2e-3)
