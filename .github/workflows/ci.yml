@@ -14,12 +14,6 @@ jobs:
         python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
-      # xnc-tools is private until release: check it out with a token that can read it
-      - uses: actions/checkout@v4
-        with:
-          repository: artessen/xnc-tools
-          path: xnc-tools
-          token: ${{ secrets.XNC_TOOLS_TOKEN }}
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
@@ -32,8 +26,6 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          python -m pip install ./xnc-tools
-          python -m pip install numpy scipy pandas xarray dask distributed lmoments3 h5netcdf h5py pytest cftime "scikit-gof @ git+https://github.com/artessen/scikit-gof.git"
-          python -m pip install --no-deps .
+          python -m pip install ".[gof,test]"
       - name: Test
         run: python -m pytest -q

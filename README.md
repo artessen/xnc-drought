@@ -46,8 +46,6 @@ Standardised indices are simple to define and expensive to compute on modern gri
 
 `xnc-drought` was developed by Arthur Hrast Essenfelder, Scientific Project Officer at the European Commission's Joint Research Centre (JRC), Disaster Risk Management Unit, in the scientific work supporting the Copernicus Emergency Management Service (CEMS) European and Global Drought Observatories (EDO and GDO). It has been used to validate operational drought indicators of EDO and GDO.
 
-<!-- TODO: confirm the wording of this section with the Unit before the repository is made public -->
-
 This is a research tool. It is not the operational EDO/GDO production chain, and the official EDO/GDO products should be obtained from the observatories themselves.
 
 ## Installation
@@ -326,8 +324,6 @@ Please cite the software using [`CITATION.cff`](CITATION.cff) (GitHub shows a "C
 ## Licence, third-party components and disclaimer
 
 The code is released under the [European Union Public Licence v. 1.2](LICENSE) (EUPL-1.2). The bundled PET coefficient grids of Aschonitis et al. (2017) are distributed under CC-BY-3.0, and the `lmoments3` dependency is distributed under the GNU General Public License (see [NOTICE.md](NOTICE.md)).
-
-<!-- TODO: add the copyright line agreed with the JRC; confirm EUPL-1.2 with the GPL dependency lmoments3 -->
 
 The software is provided "as is", without warranty of any kind. Views expressed in this repository are those of the author and do not necessarily reflect the official position of the European Commission.
 
