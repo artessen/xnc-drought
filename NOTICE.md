@@ -10,6 +10,13 @@
 
 These grids are distributed under their own licence, not under the EUPL-1.2 that covers the code of this repository.
 
+## ERA5 example sample
+
+`examples/data/era5_tp_daily_valencia_1981-2024.nc` holds ERA5 daily total precipitation for 63 cells around Valencia, 1981-2024, summed from hourly data, subset, converted to mm and rounded (details in `examples/data/README.md`). It is used by the example notebooks only and is not part of the installed package.
+
+- Data: Hersbach, H., Bell, B., Berrisford, P., et al. (2023). ERA5 hourly data on single levels from 1940 to present. Copernicus Climate Change Service (C3S) Climate Data Store (CDS). https://doi.org/10.24381/cds.adbb2d47
+- Licence: Creative Commons Attribution 4.0 (CC-BY-4.0), as stated by the Climate Data Store. Contains modified Copernicus Climate Change Service information 2026. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.
+
 ## lmoments3
 
 The L-moments fitting uses the `lmoments3` package, which is distributed under the GNU General Public License and is installed as a dependency, not bundled.
