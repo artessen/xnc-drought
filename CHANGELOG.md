@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0 (unreleased)
+
+- New module `xnc_drought.extremes`: per-cell extreme value analysis of gridded time series. Block extremes (`block_extremes`, with partial-block removal, seasonal blocks and water years) fitted with the GEV (`fit_gev`, `gev_return_levels`), and peaks over threshold with runs declustering (`decluster`) fitted with the generalised Pareto distribution and the cluster rate (`fit_gpd`, `gpd_return_levels`, `threshold_stability`). Upper or lower tail, L-moments (vectorised) or maximum likelihood, bootstrap intervals for return levels and shape, physical bounds, and the one-call `return_levels` from NetCDF to NetCDF. Ported and extended from `raster_return_levels` in the R package rgeoproc; L-moment fits checked against R `lmom`.
+
 ## 0.1.0 (unreleased)
 
 First public release, from the JRC internal modules `aux_drought_indices.py` and `aux_pet_ETo.py`.

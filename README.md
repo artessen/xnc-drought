@@ -5,7 +5,7 @@
 ![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue)
 <!-- TODO: add the Zenodo DOI badge after the first release -->
 
-**Fast, multi-core standardised drought indices for gridded data.** `xnc-drought` computes the Standardized Precipitation Index (SPI), the Standardized Precipitation-Evapotranspiration Index (SPEI), the Standardized Soil Moisture Index (SSMI), the Standardized Streamflow Index (SQI), and the standardised index of any other variable, directly from NetCDF files or xarray objects. Distributions are fitted per grid cell and per calendar position (month, dekad or day of year) by L-moments or maximum likelihood, in parallel with dask, for several accumulation periods in one call. A companion module, `xnc_drought.pet`, computes potential evapotranspiration, the second input of SPEI, with five methods.
+**Fast, multi-core standardised drought indices for gridded data.** `xnc-drought` computes the Standardized Precipitation Index (SPI), the Standardized Precipitation-Evapotranspiration Index (SPEI), the Standardized Soil Moisture Index (SSMI), the Standardized Streamflow Index (SQI), and the standardised index of any other variable, directly from NetCDF files or xarray objects. Distributions are fitted per grid cell and per calendar position (month, dekad or day of year) by L-moments or maximum likelihood, in parallel with dask, for several accumulation periods in one call. A companion module, `xnc_drought.pet`, computes potential evapotranspiration, the second input of SPEI, with five methods. A second, `xnc_drought.extremes`, fits extreme value distributions per cell (GEV to block extremes, generalised Pareto to peaks over threshold) and gives return levels for the upper or the lower tail.
 
 It builds on [`xnc-tools`](https://github.com/artessen/xnc-tools), which handles reading, aggregation (including 10-day dekads), regridding and writing of NetCDF data.
 
@@ -23,6 +23,7 @@ It builds on [`xnc-tools`](https://github.com/artessen/xnc-tools), which handles
 - [Outputs](#outputs)
 - [Parallel computing and memory](#parallel-computing-and-memory)
 - [Potential evapotranspiration: `xnc_drought.pet`](#potential-evapotranspiration-xnc_droughtpet)
+- [Return levels: `xnc_drought.extremes`](#return-levels-xnc_droughtextremes)
 - [Validation](#validation)
 - [Performance](#performance)
 - [Known limitations](#known-limitations)
@@ -246,6 +247,46 @@ Inputs are `xarray.DataArray`s on `(time, lat, lon)`, temperatures in °C, radia
 
 **Calibrated coefficients.** `ch="short"`/`"tall"` (Hargreaves) and `alpha_pt="short"`/`"tall"` (Priestley-Taylor) use the global 0.5° coefficient grids of Aschonitis et al. (2017), calibrated against the ASCE-standardised Penman-Monteith method for a grass (`short`) or alfalfa (`tall`) reference crop and bundled with the package (see [NOTICE.md](NOTICE.md)). `coef_map` aligns them to the data grid by nearest neighbour after padding coastal cells. Use the `short` grids for anything that must line up with grass-reference PET. The coefficients are annual values fitted on 1950-2000 monthly climatologies under a stationary climate, so applying them to daily data or later years extends them beyond their calibration.
 
+## Return levels: `xnc_drought.extremes`
+
+`xnc_drought.extremes` estimates how rare a value is, per grid cell, by extreme value analysis. Standardised indices do not do this: an SPI of -2 is a property of the normal transform of the whole distribution, not an estimate of how often such a drought occurs, so a return period needs a fit to the extremes of the quantity of interest. Two sampling schemes are available, both dask-parallel over space and fitted by L-moments (default, vectorised over cells) or maximum likelihood (scipy, one optimisation per cell):
+
+| Scheme | Functions | Distribution |
+|---|---|---|
+| Block extremes (annual or monthly maximum, minimum, total or mean) | `block_extremes`, `fit_gev`, `gev_return_levels` | Generalised extreme value (GEV) |
+| Peaks over threshold, with runs declustering | `decluster`, `fit_gpd`, `gpd_return_levels`, `threshold_stability` | Generalised Pareto (GPD), with the cluster rate per year |
+
+`return_levels` chains either scheme from a NetCDF file or an xarray object to a NetCDF output, with optional bootstrap intervals for the return levels and the shape parameter:
+
+```python
+import xnc_drought.extremes as xe
+
+if __name__ == "__main__":
+    # 10- to 100-year daily precipitation maxima by GEV on annual maxima, with 90 % intervals
+    rl = xe.return_levels("pr_daily_*.nc", var_name="pr", return_periods=[10, 20, 50, 100],
+                          approach="gev", n_boot=200, bounds=[0, None], ncores=8,
+                          out_file="pr_return_levels.nc")
+
+    # Dry side: annual precipitation totals undercut once in 10, 20 and 50 years
+    dry = xe.return_levels("pr_daily_*.nc", var_name="pr", return_periods=[10, 20, 50],
+                           approach="gev", tail="lower", block_fun="sum", bounds=[0, None], ncores=8)
+
+    # Peaks over the per-cell 99th percentile, clusters closed after 3 dry days
+    pot = xe.return_levels("pr_daily_*.nc", var_name="pr", return_periods=[10, 50],
+                           approach="gpd", threshold="q0.99", run_length=3, ncores=8)
+```
+
+Conventions and choices to report with any result:
+
+- `shape` is xi: positive means a heavy, unbounded upper tail and negative a bounded one. Hosking's k (R `lmom`, `lmoments3`) is -xi.
+- `tail="lower"` works on the negated series: block minima are fitted as the GEV of -x, and POT excesses are deficits below the threshold. Return levels come back in the units of the data, so the lower-tail 50-year level is the value undercut on average once in 50 years.
+- Blocks shorter than a complete block (a partial first or last year) and cells with less than `min_coverage` (default 0.9) valid steps in a block are dropped. `months` and `year_start` select seasonal blocks or water years (for example `months=[12, 1, 2], year_start=12` for winters, `year_start=10` for a water year starting in October).
+- The POT threshold is a number, a grid, or `"q<p>"` for a per-cell quantile of the series. `threshold_stability` returns the shape, the modified scale and the mean excess over candidate thresholds: choose the lowest threshold above which the first two are stable.
+- The output records the number of extremes `n`, the fit `status` (0 fitted, 1 too few values, 2 constant sample, 3 fit failed), the record length (`years`, POT) and the cluster `rate`, and with `bounds` a `clamped` flag where a return level was cut to the physical range.
+- The fits are stationary and assume independent, identically distributed extremes. Seasonality inside a POT series, trends and persistent dependence break these assumptions. Return levels far beyond the record length are extrapolations driven by the shape parameter: report the record length, scheme, method and the shape with its interval alongside them.
+
+The L-moment estimators and quantiles match Hosking's R package `lmom` (`pelgev`, `quagev`, `pelgpa` with `bound = 0`, `quagpa`) to 1e-4 for the GEV, where `lmom` uses a rational approximation for the shape, and to machine precision for the GPD. The test suite runs this comparison when R and `lmom` are installed.
+
 ## Validation
 
 **Against the reference L-moments implementation.** SPI (gamma with probability of zero) and SPEI (generalised logistic) for 1, 3, 6 and 12-month accumulations were compared with an independent implementation written with J. R. M. Hosking's R package `lmom`, on synthetic monthly fields with a 1981-2010 baseline. Where both produce a value, they agree to within about $10^{-6}$ in $z$ for $|z| < 3.5$, and to within $10^{-2}$ beyond, where single-precision parameter storage limits the far tails. They return non-finite values in exactly the same cells. The comparison runs as part of the test suite when R and `lmom` are available.
@@ -319,7 +360,7 @@ The tests check that SPI and SPEI are standard normal over the reference period,
 
 Please cite the software using [`CITATION.cff`](CITATION.cff) (GitHub shows a "Cite this repository" button), together with the method papers of the indices you use: McKee et al. (1993) for SPI and Vicente-Serrano et al. (2010) for SPEI, and Aschonitis et al. (2017) when the bundled PET coefficients are used.
 
-<!-- TODO: add the Zenodo DOI and a BibTeX entry after the first release; add full reference entries for McKee et al. (1993), Vicente-Serrano et al. (2010), Allen et al. (1998), Hargreaves and Samani (1985), Oudin et al. (2005) and Thornthwaite (1948) after verification -->
+<!-- TODO: add the Zenodo DOI and a BibTeX entry after the first release; add full reference entries for McKee et al. (1993), Vicente-Serrano et al. (2010), Allen et al. (1998), Hargreaves and Samani (1985), Oudin et al. (2005), Thornthwaite (1948), Hosking (1990) and Hosking and Wallis (1987) after verification -->
 
 ## Licence, third-party components and disclaimer
 
