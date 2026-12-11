@@ -137,6 +137,38 @@ def test_bootstrap_interval_brackets_estimate(tmp_path):
     back.close()
 
 
+def test_latitude_bands_match_single_piece(tmp_path):
+    x = st.genextreme.rvs(-0.1, loc=10, scale=3, size=(30 * 365, 5, 2), random_state=np.random.default_rng(4))
+    da = _daily(x)
+    kw = dict(ncores=1, scheduler="local", n_boot=10, bounds=[0, None])
+    for approach, extra in (("gev", {}), ("gpd", dict(threshold="q0.99", run_length=2, min_excesses=20))):
+        one = xe.return_levels(da, [10, 50], approach=approach, **extra, **kw)
+        tiled = xe.return_levels(da, [10, 50], approach=approach, n_blocks=3, **extra, **kw)
+        xr.testing.assert_allclose(one, tiled)
+        assert tiled.status.dtype == np.int8
+    # per-cell threshold DataArray, written to file, then resumed from the band markers
+    u = da.quantile(0.99, "time").drop_vars("quantile")
+    one = xe.return_levels(da, [20], approach="gpd", threshold=u, min_excesses=20, ncores=1, scheduler="local")
+    out = tmp_path / "rl.nc"
+    xe.return_levels(da, [20], approach="gpd", threshold=u, min_excesses=20, n_blocks=2, out_file=str(out), ncores=1, scheduler="local")
+    back = xr.open_dataset(out)
+    np.testing.assert_allclose(back.return_level.transpose(*one.return_level.dims), one.return_level, rtol=1e-5)
+    back.close()
+    assert not (tmp_path / "rl_blocks").exists()
+    with pytest.raises(FileExistsError):
+        xe.return_levels(da, [20], approach="gpd", threshold=u, n_blocks=2, out_file=str(out), ncores=1, scheduler="local")
+
+
+def test_bundled_era5_sample():
+    import pathlib
+    f = pathlib.Path(__file__).parents[1] / "examples" / "data" / "era5_tp_daily_valencia_1981-2024.nc"
+    if not f.exists():
+        pytest.skip("example data not present")
+    r = xe.return_levels(str(f), [10, 50], var_name="tp", approach="gev", bounds=[0, None], ncores=1, scheduler="local")
+    assert int((r.status == 0).sum()) == r.status.size == 63
+    assert float(r.return_level.sel(return_period=10).median()) > 30
+
+
 def test_threshold_stability_shape_roughly_constant():
     x = st.genpareto.rvs(0.1, scale=5, size=(50000, 1, 4), random_state=np.random.default_rng(4))
     s = xe.threshold_stability(_daily(x), ["q0.8", "q0.9", "q0.95"], run_length=0)

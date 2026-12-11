@@ -30,6 +30,7 @@ Conventions
 Status codes (``status`` variable): 0 fitted, 1 too few values, 2 constant sample, 3 fit
 failed or sample L-moments outside the valid range of the distribution.
 """
+import gc
 import warnings
 
 import numpy as np
@@ -183,6 +184,9 @@ def _mle_loop(x, kind, start):
     return tuple(out)
 
 
+_BOOT_BATCH_ELEMENTS = 4_000_000
+
+
 def _fit_kernel(x, kind, method, min_n, rate=None, probs=None, n_boot=0, ci=0.9, seed=0):
     """
     Fits GEV or GPD to every sample (last axis) and optionally return levels with bootstrap
@@ -248,14 +252,27 @@ def _fit_kernel(x, kind, method, min_n, rate=None, probs=None, n_boot=0, ci=0.9,
         parts_rl = [rl]
         if n_boot > 0:
             rng = np.random.default_rng(seed)
-            u = rng.random((n_boot, xf.shape[1]))
-            nb = np.maximum(n, 1)[:, None, None]
-            idx = np.floor(u[None, :, :] * nb).astype(int)
-            idx = np.minimum(idx, np.maximum(n - 1, 0)[:, None, None])
-            samp = np.take_along_axis(np.broadcast_to(xf[:, None, :], idx.shape), idx, axis=-1)
-            samp = np.where(np.arange(xf.shape[1]) < n[:, None, None], samp, np.nan)
-            bpars, _ = fit(samp)
-            brl = levels(bpars, None if ratef is None else ratef[:, None])
+            # Drawn column by column so that the draws for the first n positions do not depend on
+            # the chunk's widest sample: results are the same for any chunking or latitude bands
+            u = rng.random((xf.shape[1], n_boot)).T
+            # Cells are resampled in batches so that the temporary (cells, n_boot, n) arrays stay
+            # near _BOOT_BATCH_ELEMENTS values whatever the tile size
+            step = max(1, int(_BOOT_BATCH_ELEMENTS // max(1, n_boot * xf.shape[1])))
+            brl, bxi = [], []
+            for i0 in range(0, xf.shape[0], step):
+                sl = slice(i0, i0 + step)
+                nn = n[sl]
+                idx = np.floor(u[None, :, :] * np.maximum(nn, 1)[:, None, None]).astype(np.int32)
+                idx = np.minimum(idx, np.maximum(nn - 1, 0)[:, None, None])
+                samp = np.take_along_axis(np.broadcast_to(xf[sl, None, :], idx.shape), idx, axis=-1)
+                del idx
+                samp = np.where(np.arange(xf.shape[1]) < nn[:, None, None], samp, np.nan)
+                bp, _ = fit(samp)
+                del samp
+                brl.append(levels(bp, None if ratef is None else ratef[sl, None]))
+                bxi.append(bp[-1])
+            brl = np.concatenate(brl, axis=0)
+            bpars = (np.concatenate(bxi, axis=0),)
             a = (1.0 - ci) / 2.0
             with warnings.catch_warnings():
                 warnings.simplefilter('ignore', RuntimeWarning)
@@ -332,7 +349,7 @@ def _check(tail, method):
         raise ValueError(f"method={method!r}; use one of {_VALID_METHODS}.")
 
 
-def _as_dataarray(var, var_name=None, bbox=None, tbox=None):
+def _as_dataarray(var, var_name=None, bbox=None, tbox=None, centred=None):
     """
     Returns a DataArray from a DataArray, a Dataset (var_name or its only variable) or a
     NetCDF path, list of paths or glob (read lazily with xnc_tools.read_nc_xr).
@@ -343,7 +360,7 @@ def _as_dataarray(var, var_name=None, bbox=None, tbox=None):
         from .indices import _load_var_data
         if var_name is None:
             raise ValueError("var_name is required when reading from a file path.")
-        return _load_var_data(var, var_name=var_name, bbox=bbox, tbox=tbox)
+        return _load_var_data(var, var_name=var_name, bbox=bbox, tbox=tbox, centred=centred)
     if var_name is None:
         if len(var.data_vars) != 1:
             raise ValueError(f"var_name is required: the dataset holds {list(var.data_vars)}.")
@@ -420,7 +437,8 @@ def _pot_apply(da, threshold, run_length, tail, method, min_n, probs=None, n_boo
     spy = float(_steps_per_year(da))  # computed here: the closure must not capture da
     func = lambda x, u: _pot_kernel(x, u, spy, q, int(run_length), method,  # noqa: E731
                                     int(min_n), probs, int(n_boot), ci, seed)
-    raw = xr.apply_ufunc(func, sign * da, u_in, input_core_dims=[['time'], []],
+    x = da if sign > 0 else -da  # no copy of the series for the upper tail
+    raw = xr.apply_ufunc(func, x, u_in, input_core_dims=[['time'], []],
                          output_core_dims=[['param']], dask='parallelized', output_dtypes=[float],
                          dask_gufunc_kwargs={'output_sizes': {'param': width}})
     u = sign * raw.isel(param=width - 2, drop=True)
@@ -733,6 +751,96 @@ def threshold_stability(
     return ds
 
 
+_MEMORY_FACTOR = 10.0  # measured ~7.4 x the band input (float32) for POT on ERA5, plus a margin
+_RL_ARGS = ('return_periods', 'approach', 'tail', 'method', 'block', 'block_fun', 'months', 'year_start',
+            'min_coverage', 'min_years', 'threshold', 'run_length', 'min_excesses', 'n_boot', 'ci', 'seed',
+            'bounds', 'chunks', 'ncores', 'scheduler', 'out_file', 'overwrite', 'verbose')
+
+
+def _plan_lat_bands(da, max_memory_gb, n_blocks, verbose=False):
+    """
+    Splits the latitude axis of da into bands of contiguous indices: n_blocks bands, or the
+    fewest for which _MEMORY_FACTOR x (time x lat x lon x 4 bytes of one band) <= max_memory_gb.
+    """
+    nlat = da.sizes['lat']
+    if n_blocks is None:
+        gb = da.size * 4 / 1e9
+        n_blocks = int(np.ceil(_MEMORY_FACTOR * gb / float(max_memory_gb)))
+        if verbose:
+            print(f'  ... input of ~{gb:.2f} GB, estimated peak ~{_MEMORY_FACTOR * gb:.1f} GB: '
+                  f'{max(1, n_blocks)} latitude band(s) for a budget of {max_memory_gb} GB')
+    n_blocks = max(1, min(int(n_blocks), nlat))
+    return [idx for idx in np.array_split(np.arange(nlat), n_blocks)]
+
+
+def _tiled_return_levels(da, args, bands, verbose=False):
+    """
+    Runs return_levels on each latitude band of da. With out_file, each band is written to
+    <out_file stem>_blocks/ (a '.done' marker makes reruns skip finished bands), then the bands
+    are merged into out_file and the folder is removed. Without out_file, they are joined in memory.
+    """
+    import os
+    import shutil
+    out_file = args['out_file']
+    base = dict(args, out_file=None, overwrite=False, _in_block=True)
+    thr = args['threshold']
+
+    def band_args(idx):
+        a = dict(base, var=da.isel(lat=idx))
+        if isinstance(thr, xr.DataArray) and 'lat' in thr.dims:
+            a['threshold'] = thr.sel(lat=da['lat'].values[idx])
+        return a
+
+    if out_file is None:
+        parts = []
+        for b, idx in enumerate(bands):
+            if verbose:
+                print(f'Latitude band {b + 1}/{len(bands)}: {idx.size} rows')
+            parts.append(return_levels(**band_args(idx)))
+            gc.collect()
+        return _join_bands(parts)
+    if os.path.exists(out_file) and not args['overwrite']:
+        raise FileExistsError(f"'{out_file}' already exists. Pass overwrite=True to replace it.")
+    tmp = os.path.splitext(out_file)[0] + '_blocks'
+    os.makedirs(tmp, exist_ok=True)
+    files = []
+    for b, idx in enumerate(bands):
+        f = os.path.join(tmp, f'block{b:04d}.nc')
+        files.append(f)
+        if os.path.exists(f + '.done'):
+            if verbose:
+                print(f'Latitude band {b + 1}/{len(bands)}: already done, skipped')
+            continue
+        if verbose:
+            print(f'Latitude band {b + 1}/{len(bands)}: {idx.size} rows')
+        return_levels(**dict(band_args(idx), out_file=f, overwrite=True))
+        open(f + '.done', 'w').close()
+        gc.collect()
+    parts = [xr.open_dataset(f) for f in files]
+    try:
+        ds = _join_bands(parts).load()
+    finally:
+        for p in parts:
+            p.close()
+    if verbose:
+        print('  ... merging the bands into ' + out_file)
+    write_nc_xr(ds, out_file, complevel=5, dtype='float32', overwrite=args['overwrite'])
+    shutil.rmtree(tmp)
+    return ds
+
+
+def _join_bands(parts):
+    """Concatenates per-band results along lat, keeping integer flags and the first band's attributes."""
+    ds = xr.concat(parts, dim='lat', data_vars='all', coords='minimal', compat='override', combine_attrs='override')
+    ds = xr.Dataset({v: ds[v].transpose(*parts[0][v].dims) for v in ds.data_vars}, attrs=ds.attrs)
+    for v in ('status', 'clamped'):
+        if v in ds:
+            ds[v] = ds[v].astype('int8')
+    if 'n' in ds:
+        ds['n'] = ds['n'].astype('int32')
+    return ds
+
+
 def return_levels(
     var=None,
     return_periods=(10, 20, 50, 100),
@@ -758,9 +866,13 @@ def return_levels(
     chunks=None,
     ncores=None,
     scheduler='auto',
+    centred=None,
+    max_memory_gb=None,
+    n_blocks=None,
     out_file=None,
     overwrite=False,
     verbose=False,
+    _in_block=False,
 ):
     """
     Per-cell return levels from a gridded time series by block maxima (GEV) or peaks over
@@ -798,6 +910,15 @@ def return_levels(
         workers with the whole time axis in each chunk
     :param ncores: integer or None, number of local worker processes (see spi)
     :param scheduler: string, 'auto', 'local' or 'distributed' (see spi)
+    :param centred: string or None, 'atlantic' (-180..180) or 'pacific' (0..360) longitudes
+        when reading from files (see spi); bbox is given in the chosen convention
+    :param max_memory_gb: optional float; split the domain into latitude bands processed one
+        after the other so that the estimated peak memory of each band (about
+        _MEMORY_FACTOR times its input as float32) stays within this budget. Mainly useful
+        for approach='gpd', which holds the whole series of a band in memory
+    :param n_blocks: optional integer; number of latitude bands (overrides max_memory_gb).
+        Cells are independent, so results equal a single-piece run. With out_file, bands are
+        written to <out_file stem>_blocks/ with '.done' markers so that a rerun resumes
     :param out_file: string or None, NetCDF output path
     :param overwrite: boolean, overwrite out_file if it exists
     :param verbose: boolean, if True prints progress
@@ -807,6 +928,8 @@ def return_levels(
     """
     from .indices import _resolve_scheduler, _default_chunks, _n_workers
 
+    _loc = dict(locals())
+    args = {k: _loc[k] for k in _RL_ARGS}
     if approach not in ('gev', 'gpd'):
         raise ValueError("approach must be 'gev' or 'gpd'.")
     _check(tail, method)
@@ -814,10 +937,15 @@ def return_levels(
     if np.any(rp <= 1):
         raise ValueError('Return periods must be > 1.')
     # Reading...
-    da = _as_dataarray(var, var_name, bbox=bbox, tbox=tbox)
-    if isinstance(var, (xr.DataArray, xr.Dataset)) and (bbox is not None or tbox is not None):
+    da = _as_dataarray(var, var_name, bbox=bbox, tbox=tbox, centred=centred)
+    if isinstance(var, (xr.DataArray, xr.Dataset)) and (bbox is not None or tbox is not None or centred is not None):
         from .indices import _load_var_data
-        da = _load_var_data(da, bbox=bbox, tbox=tbox)
+        da = _load_var_data(da, bbox=bbox, tbox=tbox, centred=centred)
+    # Processing the domain in latitude bands when a memory budget or a band count is given
+    if not _in_block and (n_blocks is not None or max_memory_gb is not None):
+        bands = _plan_lat_bands(da, max_memory_gb, n_blocks, verbose)
+        if len(bands) > 1:
+            return _tiled_return_levels(da, args, bands, verbose)
     sign = 1.0 if tail == 'upper' else -1.0
     ctx = _resolve_scheduler(scheduler, ncores, verbose=verbose)
     with ctx:

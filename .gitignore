@@ -6,6 +6,7 @@ dist/
 .ipynb_checkpoints/
 .pytest_cache/
 *.nc
+!examples/data/*.nc
 *.gif
 *.png
 !docs/**/*.png

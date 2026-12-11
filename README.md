@@ -112,7 +112,7 @@ if __name__ == "__main__":
 
 ## Example notebooks
 
-Four notebooks in [`examples/`](examples) run on small synthetic fields, so they need no download (they also need `matplotlib`). They are stored with their outputs, so they can be read on GitHub without running them.
+Five notebooks in [`examples/`](examples) need no download (they also need `matplotlib`): the first four run on small synthetic fields, and the fifth on a bundled 1.1 MB ERA5 sample (see [`examples/data/README.md`](examples/data/README.md) for its source and CC-BY 4.0 licence). They are stored with their outputs, so they can be read on GitHub without running them.
 
 | Notebook | Shows |
 |---|---|
@@ -120,6 +120,7 @@ Four notebooks in [`examples/`](examples) run on small synthetic fields, so they
 | [`02_spei_dekadal.ipynb`](examples/02_spei_dekadal.ipynb) | Daily temperature to Hargreaves PET with `xnc_drought.pet`, the water balance on dekads, SPEI-1 and SPEI-3 (`agg_period=[3, 9]`), infinite values |
 | [`03_reuse_parameters.ipynb`](examples/03_reuse_parameters.ipynb) | Fitting once with `fit_dist_params`, applying the parameter file, identity with the one-call route, standardising a new year |
 | [`04_parallel_and_large_domains.ipynb`](examples/04_parallel_and_large_domains.ipynb) | `ncores` and schedulers, the `__main__` guard, latitude bands with `n_blocks`, resumable runs, a SLURM cluster |
+| [`05_return_levels.ipynb`](examples/05_return_levels.ipynb) | ERA5 daily precipitation around Valencia: GEV on annual maxima with bootstrap intervals, threshold choice and POT/GPD, GEV against GPD, driest annual totals, how rare 29 October 2024 was in ERA5 and what such a statement must report |
 
 ## The indices and their defaults
 
@@ -283,6 +284,8 @@ Conventions and choices to report with any result:
 - Blocks shorter than a complete block (a partial first or last year) and cells with less than `min_coverage` (default 0.9) valid steps in a block are dropped. `months` and `year_start` select seasonal blocks or water years (for example `months=[12, 1, 2], year_start=12` for winters, `year_start=10` for a water year starting in October).
 - The POT threshold is a number, a grid, or `"q<p>"` for a per-cell quantile of the series. `threshold_stability` returns the shape, the modified scale and the mean excess over candidate thresholds: choose the lowest threshold above which the first two are stable.
 - The output records the number of extremes `n`, the fit `status` (0 fitted, 1 too few values, 2 constant sample, 3 fit failed), the record length (`years`, POT) and the cluster `rate`, and with `bounds` a `clamped` flag where a return level was cut to the physical range.
+- Large domains: `max_memory_gb` (or `n_blocks`) processes the domain in latitude bands one after the other, which matters mostly for `approach="gpd"`, where the whole series of a band is held in memory as float32. Bands are planned at about 10 times their input as float32 (measured 7.4 times for POT on ERA5 with 200 bootstrap replicates): European daily precipitation for 1981-2020 (2.5 GB) with `max_memory_gb=10` ran in 3 bands under a hard 13 GB limit. Each band re-reads its part of the files, which costs read time. Results equal a single-piece run, and with `out_file` an interrupted run resumes from per-band files. `centred` and `bbox` select the domain as in the index functions.
+- The bootstrap is reproducible: with the same `seed`, the intervals do not depend on `ncores`, the chunking or the latitude bands.
 - The fits are stationary and assume independent, identically distributed extremes. Seasonality inside a POT series, trends and persistent dependence break these assumptions. Return levels far beyond the record length are extrapolations driven by the shape parameter: report the record length, scheme, method and the shape with its interval alongside them.
 
 The L-moment estimators and quantiles match Hosking's R package `lmom` (`pelgev`, `quagev`, `pelgpa` with `bound = 0`, `quagpa`) to 1e-4 for the GEV, where `lmom` uses a rational approximation for the shape, and to machine precision for the GPD. The test suite runs this comparison when R and `lmom` are installed.
@@ -358,13 +361,26 @@ The tests check that SPI and SPEI are standard normal over the reference period,
 
 ## Citing
 
-Please cite the software using [`CITATION.cff`](CITATION.cff) (GitHub shows a "Cite this repository" button), together with the method papers of the indices you use: McKee et al. (1993) for SPI and Vicente-Serrano et al. (2010) for SPEI, and Aschonitis et al. (2017) when the bundled PET coefficients are used.
+Please cite the software using [`CITATION.cff`](CITATION.cff) (GitHub shows a "Cite this repository" button), together with the method papers of the indices you use: McKee et al. (1993) for SPI and Vicente-Serrano et al. (2010) for SPEI, Aschonitis et al. (2017) when the bundled PET coefficients are used, and Hosking (1990) and Hosking and Wallis (1987) for the L-moment return levels.
 
-<!-- TODO: add the Zenodo DOI and a BibTeX entry after the first release; add full reference entries for McKee et al. (1993), Vicente-Serrano et al. (2010), Allen et al. (1998), Hargreaves and Samani (1985), Oudin et al. (2005), Thornthwaite (1948), Hosking (1990) and Hosking and Wallis (1987) after verification -->
+<!-- TODO: add the Zenodo DOI and a BibTeX entry after the first release -->
+
+### References
+
+- Allen, R. G., Pereira, L. S., Raes, D. and Smith, M. (1998). Crop evapotranspiration: guidelines for computing crop water requirements. FAO Irrigation and Drainage Paper 56. FAO, Rome.
+- Aschonitis, V. G., et al. (2017). High-resolution global grids of revised Priestley-Taylor and Hargreaves-Samani coefficients for assessing ASCE-standardized reference crop evapotranspiration and solar radiation. *Earth System Science Data*, 9, 615-638. https://doi.org/10.5194/essd-9-615-2017
+- Hargreaves, G. H. and Samani, Z. A. (1985). Reference crop evapotranspiration from temperature. *Applied Engineering in Agriculture*, 1(2), 96-99. https://doi.org/10.13031/2013.26773
+- Hosking, J. R. M. (1990). L-moments: analysis and estimation of distributions using linear combinations of order statistics. *Journal of the Royal Statistical Society Series B*, 52(1), 105-124. https://doi.org/10.1111/j.2517-6161.1990.tb01775.x
+- Hosking, J. R. M. and Wallis, J. R. (1987). Parameter and quantile estimation for the generalized Pareto distribution. *Technometrics*, 29(3), 339-349. https://doi.org/10.1080/00401706.1987.10488243
+- Hosking, J. R. M., Wallis, J. R. and Wood, E. F. (1985). Estimation of the generalized extreme-value distribution by the method of probability-weighted moments. *Technometrics*, 27(3), 251-261. https://doi.org/10.2307/1269706
+- McKee, T. B., Doesken, N. J. and Kleist, J. (1993). The relationship of drought frequency and duration to time scales. In *Proceedings of the 8th Conference on Applied Climatology*, Anaheim, CA, American Meteorological Society, 179-184.
+- Oudin, L., et al. (2005). Which potential evapotranspiration input for a lumped rainfall-runoff model? Part 2: Towards a simple and efficient potential evapotranspiration model for rainfall-runoff modelling. *Journal of Hydrology*, 303, 290-306. https://doi.org/10.1016/j.jhydrol.2004.08.026
+- Thornthwaite, C. W. (1948). An approach toward a rational classification of climate. *Geographical Review*, 38(1), 55-94. https://doi.org/10.2307/210739
+- Vicente-Serrano, S. M., Beguería, S. and López-Moreno, J. I. (2010). A multiscalar drought index sensitive to global warming: the standardized precipitation evapotranspiration index. *Journal of Climate*, 23(7), 1696-1718. https://doi.org/10.1175/2009JCLI2909.1
 
 ## Licence, third-party components and disclaimer
 
-The code is released under the [European Union Public Licence v. 1.2](LICENSE) (EUPL-1.2). The bundled PET coefficient grids of Aschonitis et al. (2017) are distributed under CC-BY-3.0, and the `lmoments3` dependency is distributed under the GNU General Public License (see [NOTICE.md](NOTICE.md)).
+The code is released under the [European Union Public Licence v. 1.2](LICENSE) (EUPL-1.2). The bundled PET coefficient grids of Aschonitis et al. (2017) are distributed under CC-BY-3.0, the ERA5 example sample in `examples/data/` under CC-BY-4.0, and the `lmoments3` dependency is distributed under the GNU General Public License (see [NOTICE.md](NOTICE.md)).
 
 The software is provided "as is", without warranty of any kind. Views expressed in this repository are those of the author and do not necessarily reflect the official position of the European Commission.
 
