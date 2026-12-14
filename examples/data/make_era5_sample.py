@@ -1,7 +1,8 @@
 import glob, os, sys, numpy as np, xarray as xr
 from xnc_drought.indices import _load_var_data
 from xnc_tools import write_nc_xr
-files = sorted(f for f in glob.glob('/mnt/hd8gb/Documents/Data/climate/ERA5/day/tp_sum/*.nc') if 1981 <= int(os.path.basename(f)[:4]) <= 2024)
+# Usage: python make_era5_sample.py <folder with yearly ERA5 daily tp files named YYYY*.nc> <output .nc>
+files = sorted(f for f in glob.glob(os.path.join(sys.argv[1], '*.nc')) if 1981 <= int(os.path.basename(f)[:4]) <= 2024)
 # Reading...
 da = _load_var_data(files, 'tp', bbox=[-1.5, 0.5, 38.5, 40.0], centred='atlantic')
 da = da.load()
@@ -21,6 +22,6 @@ ds.attrs = {
     'history': 'Subset to lon -1.5..0.5, lat 38.5..40.0, converted from m to mm and rounded to 0.1 mm, negative values set to 0',
 }
 # Writing...
-out = sys.argv[1]
+out = sys.argv[2]
 write_nc_xr(ds, out)
 print(os.path.getsize(out) / 1e6, 'MB', float(da.max()), float((da == 0).mean()))

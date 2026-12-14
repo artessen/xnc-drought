@@ -1,14 +1,17 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite it using these metadata, together with the method papers of the indices you compute."
-title: "xnc-drought: fast, multi-core standardised drought indices for gridded data"
+title: "xnc-drought: fast, multi-core standardised drought indices and extreme value analysis for gridded data"
 type: software
 authors:
   - family-names: "Hrast Essenfelder"
     given-names: "Arthur"
     affiliation: "European Commission, Joint Research Centre (JRC)"
     email: "arthur.hrast-essenfelder@ec.europa.eu"
-version: "0.1.0"
+    orcid: "https://orcid.org/0000-0001-9396-6928"
+version: "1.0.0"
+date-released: "2026-12-14"
 license: EUPL-1.2
+abstract: "xnc-drought computes standardised drought indices (SPI, SPEI, SSMI, SQI, and the standardised index of any variable) from NetCDF files or xarray objects, fitting distributions per grid cell and per calendar position (month, dekad or day of year) by L-moments or maximum likelihood, in parallel with dask, with latitude-band tiling for global domains. The module xnc_drought.pet computes potential evapotranspiration with five methods, and xnc_drought.extremes fits per-cell extreme value distributions (GEV to block extremes, generalised Pareto to declustered peaks over threshold), stationary or with a covariate, and gives return levels with bootstrap intervals for the upper or the lower tail. It builds on xnc-tools."
 repository-code: "https://github.com/artessen/xnc-drought"
 keywords:
   - drought
@@ -19,3 +22,5 @@ keywords:
   - netcdf
   - xarray
   - dask
+  - extreme value analysis
+  - return levels
