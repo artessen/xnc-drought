@@ -1,16 +1,8 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 1.0.0 (2026-12-14)
 
-- New module `xnc_drought.extremes`: per-cell extreme value analysis of gridded time series. Block extremes (`block_extremes`, with partial-block removal, seasonal blocks and water years) fitted with the GEV (`fit_gev`, `gev_return_levels`), and peaks over threshold with runs declustering (`decluster`) fitted with the generalised Pareto distribution and the cluster rate (`fit_gpd`, `gpd_return_levels`, `threshold_stability`). Upper or lower tail, L-moments (vectorised) or maximum likelihood, bootstrap intervals for return levels and shape, physical bounds, and the one-call `return_levels` from NetCDF to NetCDF. Ported and extended from `raster_return_levels` in the R package rgeoproc; L-moment fits checked against R `lmom`.
-- `return_levels` gains `max_memory_gb` and `n_blocks` (latitude bands, resumable with `out_file`, identical to a single-piece run) and `centred`. Bootstrap draws no longer depend on the chunking, so intervals are the same for any `ncores` or band layout. The bootstrap resamples cells in batches to bound its temporary arrays, and the upper-tail POT path no longer copies the series.
-- Non-stationary extreme value fits by maximum likelihood: `fit_gev_ns` (location and/or log-scale linear in a covariate) and `fit_gpd_ns` (log-scale linear in a covariate, with a threshold that follows the covariate by per-cell quantile regression), `gev_return_levels_ns` and `gpd_return_levels_ns` for effective return levels, and `covariate`, `trend`, `at` and `threshold_trend` in `return_levels`. Each fit reports AIC, BIC and a likelihood-ratio test against the stationary MLE fit. Checked against R `extRemes`. With a covariate, `max_memory_gb` plans the latitude bands with a larger memory factor (16 rather than 10), measured on ERA5 Europe 1950-2024. Notebook 05 gains a non-stationary GEV section.
-- New example notebook `05_return_levels.ipynb` on a bundled ERA5 daily precipitation sample (`examples/data/`, 63 cells around Valencia, 1981-2024, CC-BY 4.0).
-- README: full reference list for the method papers, checked against their DOIs.
-
-## 0.1.0 (unreleased)
-
-First public release, from the JRC internal modules `aux_drought_indices.py` and `aux_pet_ETo.py`.
+First public release, from the JRC internal modules `aux_drought_indices.py` and `aux_pet_ETo.py`, with a new module for extreme value analysis. Depends on `xnc-tools` 1.0.0.
 
 - `spi`, `spei`, `ssmi`, `sqi`, `compute_standardized_indicator`, `fit_dist_params`, `get_dask_client` and `get_dist` in `xnc_drought`, and the PET methods in `xnc_drought.pet`, with the Aschonitis et al. (2017) coefficient grids bundled (CC-BY-3.0).
 - Reading, dekad identification and writing use `xnc-tools`. Outputs are written with `xnc_tools.write_nc_xr`.
@@ -36,3 +28,11 @@ Documentation:
 - Four example notebooks in `examples/`: SPI from monthly data, SPEI from daily data on dekads, fitting once and applying many times, and parallel computing and large domains. They run on synthetic data and are stored with their outputs.
 - Docstrings use one style (`:param`/`:return`) throughout, as in `xnc-tools`.
 - Scaling plot (`docs/scaling.png`) and a speed and agreement comparison against `xclim` (`benchmarks/compare_xclim.py`).
+
+Extreme value analysis:
+
+- New module `xnc_drought.extremes`: per-cell extreme value analysis of gridded time series. Block extremes (`block_extremes`, with partial-block removal, seasonal blocks and water years) fitted with the GEV (`fit_gev`, `gev_return_levels`), and peaks over threshold with runs declustering (`decluster`) fitted with the generalised Pareto distribution and the cluster rate (`fit_gpd`, `gpd_return_levels`, `threshold_stability`). Upper or lower tail, L-moments (vectorised) or maximum likelihood, bootstrap intervals for return levels and shape, physical bounds, and the one-call `return_levels` from NetCDF to NetCDF. Ported and extended from `raster_return_levels` in the R package rgeoproc; L-moment fits checked against R `lmom`.
+- `return_levels` gains `max_memory_gb` and `n_blocks` (latitude bands, resumable with `out_file`, identical to a single-piece run) and `centred`. Bootstrap draws no longer depend on the chunking, so intervals are the same for any `ncores` or band layout. The bootstrap resamples cells in batches to bound its temporary arrays, and the upper-tail POT path no longer copies the series.
+- Non-stationary extreme value fits by maximum likelihood: `fit_gev_ns` (location and/or log-scale linear in a covariate) and `fit_gpd_ns` (log-scale linear in a covariate, with a threshold that follows the covariate by per-cell quantile regression), `gev_return_levels_ns` and `gpd_return_levels_ns` for effective return levels, and `covariate`, `trend`, `at` and `threshold_trend` in `return_levels`. Each fit reports AIC, BIC and a likelihood-ratio test against the stationary MLE fit. Checked against R `extRemes`. With a covariate, `max_memory_gb` plans the latitude bands with a larger memory factor (16 rather than 10), measured on ERA5 Europe 1950-2024. Notebook 05 gains a non-stationary GEV section.
+- New example notebook `05_return_levels.ipynb` on a bundled ERA5 daily precipitation sample (`examples/data/`, 63 cells around Valencia, 1981-2024, CC-BY 4.0).
+- README: full reference list for the method papers, checked against their DOIs.

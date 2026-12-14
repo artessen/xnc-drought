@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "xnc-drought"
-version = "0.1.0"
-description = "Fast, multi-core standardised drought indices (SPI, SPEI, SSMI, SQI) and potential evapotranspiration for NetCDF and xarray data."
+version = "1.0.0"
+description = "Fast, multi-core standardised drought indices (SPI, SPEI, SSMI, SQI) potential evapotranspiration and extreme value return levels for NetCDF and xarray data."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
@@ -15,9 +15,9 @@ authors = [
 maintainers = [
     { name = "Arthur Hrast Essenfelder", email = "arthur.essenfelder@gmail.com" },
 ]
-keywords = ["drought", "SPI", "SPEI", "standardised precipitation index", "evapotranspiration", "netcdf", "xarray", "dask", "climate"]
+keywords = ["drought", "SPI", "SPEI", "standardised precipitation index", "evapotranspiration", "netcdf", "xarray", "dask", "climate", "extreme value analysis", "return levels"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: European Union Public Licence 1.2 (EUPL 1.2)",
     "Programming Language :: Python :: 3",
@@ -34,7 +34,7 @@ dependencies = [
     "lmoments3",
     "h5netcdf",
     "h5py",
-    "xnc-tools @ git+https://github.com/artessen/xnc-tools.git",
+    "xnc-tools @ git+https://github.com/artessen/xnc-tools.git@v1.0.0",
 ]
 
 [project.optional-dependencies]

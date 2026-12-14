@@ -6,7 +6,7 @@ dask-parallel distribution fitting. Potential evapotranspiration, the input
 of SPEI, is in :mod:`xnc_drought.pet`, and extreme value analysis (GEV and
 generalised Pareto return levels) in :mod:`xnc_drought.extremes`.
 """
-__version__ = "0.1.0"
+__version__ = "1.0.0"
 
 from .indices import (
     spi, spei, ssmi, sqi,
