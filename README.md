@@ -3,7 +3,7 @@
 [![tests](https://github.com/artessen/xnc-drought/actions/workflows/ci.yml/badge.svg)](https://github.com/artessen/xnc-drought/actions/workflows/ci.yml)
 [![License: EUPL-1.2](https://img.shields.io/badge/License-EUPL--1.2-blue.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue)
-<!-- TODO: add the Zenodo DOI badge after the first release -->
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25194879.svg)](https://doi.org/10.5281/zenodo.25194879)
 
 **Fast, multi-core standardised drought indices for gridded data.** `xnc-drought` computes the Standardized Precipitation Index (SPI), the Standardized Precipitation-Evapotranspiration Index (SPEI), the Standardized Soil Moisture Index (SSMI), the Standardized Streamflow Index (SQI), and the standardised index of any other variable, directly from NetCDF files or xarray objects. Distributions are fitted per grid cell and per calendar position (month, dekad or day of year) by L-moments or maximum likelihood, in parallel with dask, for several accumulation periods in one call. A companion module, `xnc_drought.pet`, computes potential evapotranspiration, the second input of SPEI, with five methods. A second, `xnc_drought.extremes`, fits extreme value distributions per cell (GEV to block extremes, generalised Pareto to peaks over threshold) and gives return levels for the upper or the lower tail.
 
@@ -371,9 +371,22 @@ The tests check that SPI and SPEI are standard normal over the reference period,
 
 ## Citing
 
-Please cite the software using [`CITATION.cff`](CITATION.cff) (GitHub shows a "Cite this repository" button), together with the method papers of the indices you use: McKee et al. (1993) for SPI and Vicente-Serrano et al. (2010) for SPEI, Aschonitis et al. (2017) when the bundled PET coefficients are used, and Hosking (1990) and Hosking and Wallis (1987) for the L-moment return levels.
+Please cite the software with its Zenodo DOI (metadata also in [`CITATION.cff`](CITATION.cff); GitHub shows a "Cite this repository" button), together with the method papers of the indices you use: McKee et al. (1993) for SPI and Vicente-Serrano et al. (2010) for SPEI, Aschonitis et al. (2017) when the bundled PET coefficients are used, and Hosking (1990) and Hosking and Wallis (1987) for the L-moment return levels.
 
-<!-- TODO: add the Zenodo DOI and a BibTeX entry after the first release -->
+The concept DOI [10.5281/zenodo.25194879](https://doi.org/10.5281/zenodo.25194879) always resolves to the latest version. To cite the exact version you used, take its own DOI from the Zenodo record (version 1.0.0: [10.5281/zenodo.25194880](https://doi.org/10.5281/zenodo.25194880)).
+
+Hrast Essenfelder, A. (2026). xnc-drought: fast, multi-core standardised drought indices and extreme value analysis for gridded data. Zenodo. https://doi.org/10.5281/zenodo.25194879
+
+```bibtex
+@software{hrastessenfelder_xncdrought,
+  author    = {Hrast Essenfelder, Arthur},
+  title     = {{xnc-drought: fast, multi-core standardised drought indices and extreme value analysis for gridded data}},
+  year      = {2026},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.25194879},
+  url       = {https://doi.org/10.5281/zenodo.25194879}
+}
+```
 
 ### References
 
