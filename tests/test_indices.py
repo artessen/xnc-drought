@@ -92,6 +92,18 @@ def test_one_call_equals_two_step_with_lead_in(monthly, tmp_path):
         np.testing.assert_array_equal(a["spi"].values, b["spi"].values)
 
 
+def test_rolling_accumulation_independent_of_bottleneck(monthly):
+    # xarray uses bottleneck's running-window kernels when installed; in float32 they drift from numpy.
+    # Accumulating in float64 must give the same SPI with and without bottleneck.
+    pytest.importorskip("bottleneck")
+    res = {}
+    for use_bn in (True, False):
+        with xr.set_options(use_bottleneck=use_bn):
+            res[use_bn] = [o["spi"].values for o in xd.spi(var=monthly, agg_period=[3, 12], reference_period=[1981, 2010], **KW)]
+    for a, b in zip(res[True], res[False]):
+        np.testing.assert_array_equal(a, b)
+
+
 def test_single_unaccumulated_period_respects_periods(monthly):
     # agg_period=[1] alone takes the no-accumulation branch: same fit and same time axis as within [1, 3]
     alone = xd.spi(var=monthly, agg_period=[1], reference_period=[1991, 2010], computation_period=[1995, 2020], **KW)[0]["spi"]

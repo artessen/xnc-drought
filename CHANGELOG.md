@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.1 (2026-12-17)
+
+- Rolling accumulations (`agg_period`) are computed in float64 and returned in the input dtype, so results no longer depend on whether `bottleneck` is installed. With `bottleneck`, xarray's float32 running-window sums drifted by up to about 2e-5 relative depending on where the series started, which shifted SPI values by up to about 1e-4, could move extreme-tail values between `-inf` and finite, and made one-call and two-step runs differ. New regression test `test_rolling_accumulation_independent_of_bottleneck`. The run time is unchanged within noise.
+- README performance figures re-measured with `bottleneck` installed (scaling unchanged; the xclim comparison is faster on this machine for both packages, with or without `bottleneck`).
+
 ## 1.0.0 (2026-12-14)
 
 First public release, from the JRC internal modules `aux_drought_indices.py` and `aux_pet_ETo.py`, with a new module for extreme value analysis. Depends on `xnc-tools` 1.0.0.
