@@ -327,18 +327,20 @@ GDO data acknowledgement, as required by the products: European Drought Observat
 
 ## Performance
 
-Measured on a desktop workstation (AMD Ryzen 7 5700X, 8 cores / 16 threads, 64 GB RAM), reading ERA5 dekadal precipitation (0.25°, one NetCDF file per year) from a hard disk, with a 1991-2020 baseline and the index computed for 1991-2025.
+Measured on a desktop workstation (AMD Ryzen 7 5700X, 8 cores / 16 threads, 64 GB RAM), reading ERA5 dekadal precipitation (0.25°, one NetCDF file per year) from a hard disk, with a 1991-2020 baseline and the index computed for 1991-2025. Timings were measured on 2026-12-17 with numpy 2.2.6, xarray 2025.3.1 and `bottleneck` 1.6.0 installed.
 
 **Scaling** (dekadal SPI over a 3-dekad accumulation, 0-70°E × 34-72°N, 280 × 152 cells, 1,260 dekads):
 
 | Processes (`ncores`) | 1 | 2 | 4 | 8 | 16 |
 |---|---|---|---|---|---|
-| Wall time (s) | 101 | 61 | 41 | 31 | 32 |
-| Speed-up | 1.0 | 1.7 | 2.5 | 3.3 | 3.2 |
+| Wall time (s) | 104 | 63 | 41 | 32 | 32 |
+| Speed-up | 1.0 | 1.7 | 2.5 | 3.2 | 3.3 |
 
 ![Wall time and speed-up against the number of worker processes](docs/scaling.png)
 
 The distribution fitting itself scales about 5.5 times on 8 physical cores. The rest of the time goes to reading the input files (serial, about 10 s here) and to the standardisation step. Use as many processes as physical cores: hyper-threads add nothing.
+
+**With and without bottleneck.** When `bottleneck` is installed, xarray uses it for rolling sums and some reductions. Rolling accumulations are computed in float64, so the indices are identical with and without it, and the run time is the same within noise (8 processes: 32 s with `bottleneck`, 33 s without).
 
 **Global** (dekadal SPI over 1- and 3-dekad accumulations, 1,440 × 721 cells, 1,260 dekads, about 5.2 GB of input): 52 minutes with `ncores=8` and `max_memory_gb=30`, which processed the globe in 3 latitude bands with a measured peak of 21.9 GB, including writing the two global output files.
 
@@ -348,10 +350,10 @@ Peak memory (all processes) is about 12 times the input of the computation windo
 
 | | 1 process | 8 processes |
 |---|---|---|
-| `xnc-drought` | 53 s | 18 s |
-| `xclim` | 54 s | 40 s |
+| `xnc-drought` | 31 s | 9 s |
+| `xclim` | 36 s | 20 s |
 
-The two agree closely: over 18 million cell-months finite in both, r = 0.9994, mean absolute difference 0.0005, 99.93 % within 0.1 and 99.96 % in the same SPI class. The few larger differences sit in 1,307 dry cells and come from the definition of zero: `xnc-drought` counts totals below `min_value=0.01` mm as zero, as EDO and GDO do, while xclim counts only exact zeros. `xnc-drought` also leaves a cell missing for a calendar position with fewer than `min_obs_points` non-zero values, where xclim fits regardless. The script is [`benchmarks/compare_xclim.py`](benchmarks/compare_xclim.py) (xclim in a separate environment) and the raw output is in `benchmarks/compare_xclim_results.log`.
+With 8 processes `xnc-drought` is about twice as fast. The two agree closely: over 18 million cell-months finite in both, r = 0.9994, mean absolute difference 0.0005, 99.93 % within 0.1 and 99.96 % in the same SPI class. The few larger differences sit in 1,307 dry cells and come from the definition of zero: `xnc-drought` counts totals below `min_value=0.01` mm as zero, as EDO and GDO do, while xclim counts only exact zeros. `xnc-drought` also leaves a cell missing for a calendar position with fewer than `min_obs_points` non-zero values, where xclim fits regardless. The script is [`benchmarks/compare_xclim.py`](benchmarks/compare_xclim.py) (xclim in a separate environment) and the raw output, including the same runs without `bottleneck` (within 1 s of these), is in `benchmarks/compare_xclim_results.log`.
 
 ## Known limitations
 

@@ -225,8 +225,7 @@ def fit_dist_params(
             var_agg = var_data.sel(time=slice(ref_date[0], ref_date[1]))
             if agg_check:
                 if verbose: print('    ... computing the rolling ' + agg_fun + ' over ' + str(agg_prd).zfill(2) + '...')
-                roller = var_agg.rolling(time=agg_prd, center=False)
-                var_roll = getattr(roller, agg_fun)()
+                var_roll = _rolling_agg(var_agg, agg_prd, agg_fun)
                 var_roll = var_roll.sel(time=slice(cal_date[0], cal_date[1]))
             else:
                 # No accumulation: still trim the lead-in step that ref_date adds for rolling
@@ -580,8 +579,7 @@ def compute_standardized_indicator(
             if agg_check:
                 if verbose: print('    ... computing the rolling ' + agg_fun +
                                   ' over ' + str(agg_prd).zfill(2) + '...')
-                roller = var_agg.rolling(time=agg_prd, center=False)
-                var_roll = getattr(roller, agg_fun)()
+                var_roll = _rolling_agg(var_agg, agg_prd, agg_fun)
                 var_roll = var_roll.sel(time=slice(cal_date[0], cal_date[1]))
             else:
                 # No accumulation: still trim the lead-in step that ref_date adds for rolling
@@ -1584,6 +1582,21 @@ def _default_chunks(da, target_mb=None, time_chunk=-1, min_tiles=1):
         lat_chunk = min(lat_chunk, max(10, -(-nlat // n_lat)))
         lon_chunk = min(lon_chunk, max(10, -(-nlon // n_lon)))
     return {'lat': lat_chunk, 'lon': lon_chunk, 'time': time_chunk}
+
+# Function for rolling aggregations that do not depend on the bottleneck backend
+def _rolling_agg(da, window, agg_fun):
+    """Rolling aggregation along time, accumulated in float64 and returned in the input dtype.
+
+    xarray hands rolling sums and means to bottleneck's running-window kernels when bottleneck is
+    installed, and to numpy otherwise. In float32 the running total drifts (up to ~2e-5 relative),
+    so the result would depend on whether bottleneck is installed and on where the series starts.
+    Accumulating in float64 keeps bottleneck's speed and makes both paths agree to float32 precision.
+    """
+    in_dtype = da.dtype
+    work = da.astype('float64') if in_dtype == np.float32 else da
+    out = getattr(work.rolling(time=window, center=False), agg_fun)()
+    return out.astype(in_dtype) if in_dtype == np.float32 else out
+
 
 # Function to count the dask workers that will run the computation
 def _n_workers(ncores):

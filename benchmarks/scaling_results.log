@@ -1,5 +1,6 @@
-ncores=1 bbox=[0.0, 70.0, 34.0, 72.0] shape={'time': 1260, 'lat': 153, 'lon': 281} time=100.8s peak_driver=2.98GB peak_worker=3.18GB finite=0.993
-ncores=2 bbox=[0.0, 70.0, 34.0, 72.0] shape={'time': 1260, 'lat': 153, 'lon': 281} time=61.4s peak_driver=2.87GB peak_worker=1.93GB finite=0.993
-ncores=4 bbox=[0.0, 70.0, 34.0, 72.0] shape={'time': 1260, 'lat': 153, 'lon': 281} time=40.6s peak_driver=2.22GB peak_worker=1.94GB finite=0.993
-ncores=8 bbox=[0.0, 70.0, 34.0, 72.0] shape={'time': 1260, 'lat': 153, 'lon': 281} time=30.9s peak_driver=1.95GB peak_worker=1.95GB finite=0.993
-ncores=16 bbox=[0.0, 70.0, 34.0, 72.0] shape={'time': 1260, 'lat': 153, 'lon': 281} time=31.8s peak_driver=1.97GB peak_worker=1.97GB finite=0.993
+# 2026-12-17, patched rolling accumulation, numpy 2.2.6, xarray 2025.3.1, bottleneck 1.6.0, Ryzen 7 5700X
+ncores=1 bbox=[0.0, 70.0, 34.0, 72.0] shape={'time': 1260, 'lat': 153, 'lon': 281} time=104.2s peak_driver=2.76GB peak_worker=3.18GB finite=0.993
+ncores=2 bbox=[0.0, 70.0, 34.0, 72.0] shape={'time': 1260, 'lat': 153, 'lon': 281} time=62.9s peak_driver=2.85GB peak_worker=1.93GB finite=0.993
+ncores=4 bbox=[0.0, 70.0, 34.0, 72.0] shape={'time': 1260, 'lat': 153, 'lon': 281} time=41.4s peak_driver=2.14GB peak_worker=1.74GB finite=0.993
+ncores=8 bbox=[0.0, 70.0, 34.0, 72.0] shape={'time': 1260, 'lat': 153, 'lon': 281} time=32.3s peak_driver=1.93GB peak_worker=1.75GB finite=0.993
+ncores=16 bbox=[0.0, 70.0, 34.0, 72.0] shape={'time': 1260, 'lat': 153, 'lon': 281} time=31.7s peak_driver=1.76GB peak_worker=1.76GB finite=0.993
