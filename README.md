@@ -355,6 +355,15 @@ Peak memory (all processes) is about 12 times the input of the computation windo
 
 With 8 processes `xnc-drought` is about twice as fast. The two agree closely: over 18 million cell-months finite in both, r = 0.9994, mean absolute difference 0.0005, 99.93 % within 0.1 and 99.96 % in the same SPI class. The few larger differences sit in 1,307 dry cells and come from the definition of zero: `xnc-drought` counts totals below `min_value=0.01` mm as zero, as EDO and GDO do, while xclim counts only exact zeros. `xnc-drought` also leaves a cell missing for a calendar position with fewer than `min_obs_points` non-zero values, where xclim fits regardless. The script is [`benchmarks/compare_xclim.py`](benchmarks/compare_xclim.py) (xclim in a separate environment) and the raw output, including the same runs without `bottleneck` (within 1 s of these), is in `benchmarks/compare_xclim_results.log`.
 
+The same comparison for monthly SPEI-3 (generalised logistic by L-moments in both packages, climatic water balance from ERA5 with Hargreaves PET, same domain, periods and chunking, measured on 2026-12-21):
+
+| | 1 process | 8 processes (mean of 3 runs) |
+|---|---|---|
+| `xnc-drought` | 28 s | 8.4 s |
+| `xclim` | 31 s | 14.6 s |
+
+With 8 processes `xnc-drought` is about 1.7 times as fast, and on one process about 10 % faster. The results are practically identical: over 18 million cell-months finite in both, r = 1.00000 and the largest absolute difference is 0.003. They differ in the far tail, where the fitted CDF reaches 0 or 1 (about 2,600 values, 0.015 %): `xnc-drought` returns an infinity, while xclim returns a missing value or clips to ±8.21. The script is [`benchmarks/compare_xclim_spei.py`](benchmarks/compare_xclim_spei.py) and the raw output is in `benchmarks/compare_xclim_spei_results.log`.
+
 ## Known limitations
 
 - Regular latitude/longitude grids only (inherited from `xnc-tools`).
