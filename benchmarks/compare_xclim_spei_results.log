@@ -1,0 +1,12 @@
+# 2026-12-21
+# xclim 0.62.0 numpy 2.2.6 xarray 2025.3.1 bottleneck 1.6.0
+xnc-drought 1.0.1 ncores=8 time=8.0s peak=1.59GB
+xclim 0.62.0 ncores=8 time=14.5s peak=2.12GB
+xnc-drought 1.0.1 ncores=8 time=8.4s peak=1.64GB
+xclim 0.62.0 ncores=8 time=14.6s peak=1.89GB
+xnc-drought 1.0.1 ncores=8 time=8.8s peak=1.64GB
+xclim 0.62.0 ncores=8 time=14.6s peak=2.06GB
+n=17,971,074 compared=17,968,455 xnc_inf=2,615 xclim_clipped=6 xnc_nan=0 xclim_nan=2,613
+r=1.00000 bias=-0.0000 MAE=0.0000 max|d|=0.003 within0.1=100.000% same_class=100.000%
+xnc-drought 1.0.1 ncores=1 time=28.2s peak=2.32GB
+xclim 0.62.0 ncores=1 time=31.4s peak=1.26GB
