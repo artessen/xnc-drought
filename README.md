@@ -30,6 +30,7 @@ It builds on [`xnc-tools`](https://github.com/artessen/xnc-tools), which handles
 - [Testing](#testing)
 - [Citing](#citing)
 - [Licence, third-party components and disclaimer](#licence-third-party-components-and-disclaimer)
+- [Acknowledgements](#acknowledgements)
 - [Contact](#contact)
 
 ## Why xnc-drought
@@ -417,6 +418,10 @@ Hrast Essenfelder, A. (2026). xnc-drought: fast, multi-core standardised drought
 The code is released under the [European Union Public Licence v. 1.2](LICENSE) (EUPL-1.2). The bundled PET coefficient grids of Aschonitis et al. (2017) are distributed under CC-BY-3.0, the ERA5 example sample in `examples/data/` under CC-BY-4.0, and the `lmoments3` dependency is distributed under the GNU General Public License (see [NOTICE.md](NOTICE.md)).
 
 The software is provided "as is", without warranty of any kind. Views expressed in this repository are those of the author and do not necessarily reflect the official position of the European Commission.
+
+## Acknowledgements
+
+The development of `xnc-drought` was assisted by Claude (Anthropic), see [`ACKNOWLEDGEMENTS.md`](ACKNOWLEDGEMENTS.md).
 
 ## Contact
 
