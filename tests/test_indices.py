@@ -322,3 +322,131 @@ def test_negatives_do_not_modify_caller_array():
     before = da.values.copy()
     xd.spi(var=da, var_name="v", periodicity="monthly", agg_period=[1], ncores=1)
     np.testing.assert_array_equal(da.values, before)
+
+
+# ---- probability given to zero totals (pzero_method) --------------------------------
+REF = [1981, 2010]                                              # 30 years; the fixtures run to 2020
+
+
+def _few_zeros(n0, freq="monthly", seed=5):
+    """No zeros except n0 of them in the reference period and one after it, at every calendar position of pixel (0, 0)."""
+    da = synth(freq, zeros=0.0, seed=seed)
+    per_year = 12 if freq == "monthly" else 36
+    for k in range(per_year):
+        da[[k + per_year * y for y in range(n0)], 0, 0] = 0.0
+        da[k + per_year * 35, 0, 0] = 0.0
+    return da
+
+
+def _both(da, freq="monthly", **kw):
+    kw = {**KW, "periodicity": freq, "agg_period": [1], "reference_period": REF, **kw}
+    return [_z(xd.spi(var=da, pzero_method=m, **kw), "spi") for m in ("empirical", "centre_of_mass")]
+
+
+@pytest.mark.parametrize("freq", ["monthly", "dekadal"])
+@pytest.mark.parametrize("n0", [0, 1, 5])
+def test_centre_of_mass_value_of_zero_totals(freq, n0):
+    da = _few_zeros(n0, freq)
+    emp, com = _both(da, freq)
+    zero = da.values <= 0.01
+    # Non-zero totals are untouched
+    np.testing.assert_array_equal(emp.values[~zero], com.values[~zero])
+    assert np.isfinite(com.values[zero]).all()
+    centre = stats.norm.ppf((n0 + 1) / (2 * 31))
+    if n0:                                                      # the cap never binds when the reference holds zeros
+        np.testing.assert_allclose(com.values[zero], centre, atol=1e-5)
+        np.testing.assert_allclose(emp.values[zero], stats.norm.ppf(n0 / 30), atol=1e-5)
+    else:                                                       # capped at the fitted CDF of min_value, far below here
+        assert np.isneginf(emp.values[zero]).all()
+        assert (com.values[zero] <= centre + 1e-6).all() and (com.values[zero] < centre).any()
+
+
+def test_centre_of_mass_keeps_zeros_below_non_zeros(monthly):
+    for da in (_few_zeros(0), monthly):
+        _, com = _both(da)
+        zero = da.values <= 0.01
+        for m in range(12):
+            z, is0 = com.values[m::12], zero[m::12]
+            top_zero = np.where(is0, z, -np.inf).max(axis=0)
+            low_rest = np.where(is0, np.inf, z).min(axis=0)
+            fitted = np.isfinite(z).any(axis=0)                 # not fitted: too few non-zero values
+            assert fitted.sum() >= 18 and (top_zero <= low_rest)[fitted].all()
+
+
+def test_centre_of_mass_cap_equals_the_cdf_of_min_value():
+    da = _few_zeros(0)
+    out, pars = xd.spi(var=da, agg_period=[1], reference_period=REF, pzero_method="centre_of_mass", return_params=True, **KW)
+    f = pars[0]["dist_fit"].isel(lat=0, lon=0)
+    for m in range(12):
+        a, loc, scale = (float(f.sel(param=q).isel(cal_position=m)) for q in ("a", "loc", "scale"))
+        h = min(1 / 62, stats.gamma.cdf(0.01, a, loc, scale))
+        assert float(out[0]["spi"][m + 12 * 35, 0, 0]) == pytest.approx(stats.norm.ppf(h), abs=1e-4)
+
+
+def test_centre_of_mass_missing_stays_missing(monthly):
+    da = monthly.copy()
+    da[100, 1, 1] = np.nan
+    da[:, 0, 0] = np.nan
+    da[:, 0, 1] = 0.0                                           # always zero: too few non-zero values to fit
+    _, com = _both(da)
+    assert np.isnan(com.values[100, 1, 1]) and np.isnan(com.values[:, 0, :2]).all()
+
+
+def test_centre_of_mass_counts_valid_values_only():
+    da = _few_zeros(3)
+    da[[12 * y for y in range(20, 25)], 0, 0] = np.nan          # January: 25 valid values, 3 zeros
+    _, com = _both(da)
+    assert float(com[12 * 35, 0, 0]) == pytest.approx(stats.norm.ppf(4 / 52), abs=1e-5)
+
+
+def test_centre_of_mass_parameter_file(monthly, tmp_path):
+    fit = dict(var=monthly, var_name="v", distribution="gam", method="lmom", reference_period=REF, periodicity="monthly",
+               agg_period=[1, 3], agg_fun="sum", no_negative_values=True, remove_zeros_fit=True, ncores=1)
+    pf = str(tmp_path / "par.nc")
+    xd.fit_dist_params(**fit, compute_pzero=True, min_value=0.01, par_file=pf)
+    # One file serves both methods, and fit-then-apply equals one call
+    for m in ("empirical", "centre_of_mass"):
+        one = xd.spi(var=monthly, agg_period=[1, 3], reference_period=REF, pzero_method=m, **KW)
+        two = xd.spi(var=monthly, agg_period=[1, 3], par_file=pf, pzero_method=m, **KW)
+        for a, b in zip(one, two):
+            np.testing.assert_allclose(a["spi"].values, b["spi"].values, atol=1e-5)
+            assert a.attrs["pzero_method"] == m and "n_ref" not in a.coords and "n_ref" not in b.coords
+    com = dict(var=monthly, agg_period=[1], pzero_method="centre_of_mass", **KW)
+    with pytest.raises(ValueError, match="min_value"):
+        xd.spi(par_file=pf, min_value=0.1, **com)
+    # A 1.0.1 file has no counts: works as before, refuses the new method
+    old = str(tmp_path / "old.nc")
+    with xr.open_dataset(pf) as ds:
+        assert (ds["n_ref"].sel(agg_period=1) == 30).all()
+        assert list(ds["n_ref"].sel(agg_period=3)[:3, 0, 0]) == [29, 29, 30]   # no lead-in before January 1981
+        ds.drop_vars("n_ref").to_netcdf(old)
+    xd.spi(var=monthly, agg_period=[1], par_file=old, **KW)
+    with pytest.raises(ValueError, match="Refit"):
+        xd.spi(par_file=old, **com)
+    nop = str(tmp_path / "nop.nc")
+    xd.fit_dist_params(**fit, compute_pzero=False, min_value=0.01, par_file=nop)
+    with pytest.raises(ValueError, match="compute_pzero"):
+        xd.spi(par_file=nop, **com)
+
+
+def test_centre_of_mass_tiled_equals_untiled(monthly, tmp_path):
+    kw = dict(agg_period=[1, 3], reference_period=REF, pzero_method="centre_of_mass", **KW)
+    whole = xd.spi(var=monthly, **kw)
+    bands, pars = xd.spi(var=monthly, n_blocks=2, return_params=True, **kw)
+    for a, b in zip(whole, bands):
+        np.testing.assert_array_equal(a["spi"].values, b["spi"].values)
+    assert pars[0]["pzero"].n_ref.dims == ("cal_position", "lat", "lon") and (pars[0]["pzero"].n_ref == 30).all()
+    pf = str(tmp_path / "par.nc")
+    xd.fit_dist_params(var=monthly, var_name="v", distribution="gam", method="lmom", reference_period=REF, periodicity="monthly",
+                       agg_period=[1, 3], agg_fun="sum", compute_pzero=True, remove_zeros_fit=True, min_value=0.01,
+                       par_file=pf, n_blocks=2, ncores=1)
+    from_file = xd.spi(var=monthly, agg_period=[1, 3], par_file=pf, n_blocks=2, pzero_method="centre_of_mass", **KW)
+    for a, b in zip(whole, from_file):
+        np.testing.assert_allclose(a["spi"].values, b["spi"].values, atol=1e-5)
+
+
+def test_pzero_method_validation(monthly, monthly_wb):
+    with pytest.raises(ValueError, match="pzero_method"):
+        xd.spi(var=monthly, agg_period=[1], pzero_method="other", **KW)
+    with pytest.raises(ValueError, match="compute_pzero"):
+        xd.spei(var=monthly_wb, agg_period=[1], pzero_method="centre_of_mass", **KW)

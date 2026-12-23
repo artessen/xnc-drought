@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0 (2026-12-23)
+
+- New `pzero_method='centre_of_mass'` in `compute_standardized_indicator`, `spi`, `spei`, `ssmi` and `sqi`: totals at or below `min_value` get the centre of the zero class, `(n0 + 1) / (2 * (n + 1))`, capped at the mixed distribution of `min_value` so that a zero never ranks above a non-zero total. Zero totals at calendar positions without a zero in the reference period become finite instead of `-inf` (with a positive `min_value`). The default `'empirical'` gives bit-identical results to 1.0.1.
+- Parameter files hold the number of valid reference values (`n_ref`) and the attributes `compute_pzero` and `min_value`, and one file serves both methods. Files written by 1.0.1 or earlier still work with the default and raise a `ValueError` asking for a refit with `'centre_of_mass'`. The probability of zero returned in memory carries `n_ref` as a coordinate.
+- Outputs computed with a probability of zero record `pzero_method` as a global attribute.
+- New validation script `validation/compare_pzero_methods.py` with its log (ERA5, western Mediterranean).
+
 ## 1.0.1 (2026-12-17)
 
 - Rolling accumulations (`agg_period`) are computed in float64 and returned in the input dtype, so results no longer depend on whether `bottleneck` is installed. With `bottleneck`, xarray's float32 running-window sums drifted by up to about 2e-5 relative depending on where the series started, which shifted SPI values by up to about 1e-4, could move extreme-tail values between `-inf` and finite, and made one-call and two-step runs differ. New regression test `test_rolling_accumulation_independent_of_bottleneck`. The run time is unchanged within noise.

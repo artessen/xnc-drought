@@ -8,9 +8,9 @@ authors:
     affiliation: "European Commission, Joint Research Centre (JRC)"
     email: "arthur.hrast-essenfelder@ec.europa.eu"
     orcid: "https://orcid.org/0000-0001-9396-6928"
-version: "1.0.1"
+version: "1.1.0"
 doi: "10.5281/zenodo.25194879"
-date-released: "2026-12-17"
+date-released: "2026-12-23"
 license: EUPL-1.2
 abstract: "xnc-drought computes standardised drought indices (SPI, SPEI, SSMI, SQI, and the standardised index of any variable) from NetCDF files or xarray objects, fitting distributions per grid cell and per calendar position (month, dekad or day of year) by L-moments or maximum likelihood, in parallel with dask, with latitude-band tiling for global domains. The module xnc_drought.pet computes potential evapotranspiration with five methods, and xnc_drought.extremes fits per-cell extreme value distributions (GEV to block extremes, generalised Pareto to declustered peaks over threshold), stationary or with a covariate, and gives return levels with bootstrap intervals for the upper or the lower tail. It builds on xnc-tools."
 repository-code: "https://github.com/artessen/xnc-drought"

@@ -21,6 +21,7 @@ _DEFAULT_CONTACT = None
 
 # Default configuration parameters
 _VALID_AGG_FUNS = ('count', 'sum', 'mean', 'median', 'min', 'max', 'std', 'var')
+_VALID_PZERO_METHODS = ("empirical", "centre_of_mass")
 _VALID_PERIODICITIES = ('daily', 'dekadal', 'monthly')
 _VALID_SCHEDULERS = ('auto', 'local', 'distributed')
 _SKGOF_AVAILABLE = None
@@ -106,7 +107,8 @@ def fit_dist_params(
     :param n_blocks: optional integer; number of latitude bands to process one after the other (overrides max_memory_gb)
     :param verbose: boolean to control verbosity of informative output
     :return: if par_file is None: (pzero_da, fit_da, ref_period) where pzero_da
-             has dims (cal_position, lat, lon, agg_period) and fit_da has dims
+             has dims (cal_position, lat, lon, agg_period) and carries the number of
+             valid reference values as its coordinate 'n_ref', and fit_da has dims
              (cal_position, param, lat, lon, agg_period). Both are xr.DataArrays.
              If par_file is given: writes to disk and returns None.
     """
@@ -265,7 +267,7 @@ def fit_dist_params(
 
         # Stack along an agg_period axis
         pzero_out = xr.concat(
-            pzero_per_agg, dim=pd.Index(agg_period, name='agg_period')
+            pzero_per_agg, dim=pd.Index(agg_period, name='agg_period'), coords=['n_ref']
         )
         fit_out = xr.concat(
             fit_per_agg, dim=pd.Index(agg_period, name='agg_period')
@@ -286,7 +288,7 @@ def fit_dist_params(
             _fit_params_to_ncdf(
                 var_data, distribution, method, reference_period,
                 agg_period, periodicity, pzero_out, fit_out, fit_pars,
-                par_file, author=author, contact=contact, overwrite=overwrite, verbose=verbose,
+                par_file, compute_pzero=compute_pzero, min_value=min_value, author=author, contact=contact, overwrite=overwrite, verbose=verbose,
             )
 
     if verbose: print('Done computing the ' + distribution + ' parameters')
@@ -299,7 +301,8 @@ def fit_dist_params(
 # Function to convert distribution function parameters to a NetCDF file
 def _fit_params_to_ncdf(var, distribution, method, reference_period,
                         agg_period, periodicity, pzero_da, fit_da, fit_pars,
-                        par_file, author, contact, overwrite=False, verbose=False):
+                        par_file, author, contact, compute_pzero=False, min_value=None,
+                        overwrite=False, verbose=False):
     """Writes the fitted parameters and pzero to a NetCDF file."""
     if verbose: print('Creating a NetCDF file of the fitted ' + distribution + ' parameters')
     ref_period = str(reference_period[0]) + '-' + str(reference_period[1])
@@ -312,7 +315,9 @@ def _fit_params_to_ncdf(var, distribution, method, reference_period,
     pzero_renamed.attrs['long_name'] = 'probability of zero'
     pzero_renamed.attrs['units'] = '-'
     pzero_renamed.attrs['cell_methods'] = '-'
-    ds['pzero'] = pzero_renamed
+    ds['pzero'] = pzero_renamed.drop_vars('n_ref')
+    ds['n_ref'] = pzero_renamed['n_ref'].drop_vars('n_ref')
+    ds['n_ref'].attrs = {'long_name': 'number of valid values in the reference period', 'units': '1'}
 
     for pkey in fit_pars:
         ptmp = fit_da.sel(param=pkey).rename({'cal_position': 'time'}).drop_vars('param')
@@ -332,6 +337,8 @@ def _fit_params_to_ncdf(var, distribution, method, reference_period,
     ds.attrs['agg_period'] = str(agg_period)
     ds.attrs['distribution'] = distribution
     ds.attrs['method'] = method
+    ds.attrs['compute_pzero'] = str(bool(compute_pzero))
+    ds.attrs['min_value'] = float(min_value)
     if author is not None: ds.attrs['author'] = author
     if contact is not None: ds.attrs['contact'] = contact
     ds.attrs['observation'] = ('Distribution fitting computed using Python scipy.stats / '
@@ -381,6 +388,7 @@ def compute_standardized_indicator(
     max_memory_gb=None,
     n_blocks=None,
     verbose=False,
+    pzero_method='empirical',
     _in_block=False,
 ):
     """
@@ -423,6 +431,11 @@ def compute_standardized_indicator(
                           estimated peak memory stays below this value (about 13 times the input size of a band)
     :param n_blocks: optional integer; number of latitude bands to process one after the other (overrides max_memory_gb)
     :param verbose: boolean to control verbosity of informative output
+    :param pzero_method: string; probability given to totals <= min_value when compute_pzero=True. 'empirical' (default) gives them the
+                         probability of zero p0, the upper edge of the zero class, and -inf where the reference period has no zero.
+                         'centre_of_mass' gives them min((n0 + 1) / (2 * (n + 1)), H(min_value)), with n0 zeros in n valid reference
+                         values and H the mixed distribution: the centre of the zero class, capped so that a zero never ranks above
+                         a non-zero total. Non-zero totals are the same with both methods
     :return: if out_file is None return the xr.DataArrays of the computed standardized index.
              If out_file is given: writes to disk and returns None.
     """
@@ -441,6 +454,13 @@ def compute_standardized_indicator(
         raise ValueError(
             f"agg_fun='{agg_fun}' is not supported. Valid values: {_VALID_AGG_FUNS}."
         )
+
+    if pzero_method not in _VALID_PZERO_METHODS:
+        raise ValueError(
+            f"pzero_method='{pzero_method}' is not supported. Valid values: {_VALID_PZERO_METHODS}."
+        )
+    if pzero_method == 'centre_of_mass' and not compute_pzero:
+        raise ValueError("pzero_method='centre_of_mass' needs compute_pzero=True: without it there is no zero class to place.")
 
     dist, pars = get_dist(distribution, method)
 
@@ -569,6 +589,11 @@ def compute_standardized_indicator(
                               for p in pars if p in pars_ds.data_vars]
                 fit_da = xr.concat(fit_arrays, dim='param')
                 ref_period = pars_ds.attrs['reference_period']
+                if 'n_ref' in pars_ds:
+                    pzero_da = pzero_da.assign_coords(
+                        n_ref=pars_ds['n_ref'].sel(agg_period=agg_prd, drop=True).rename({'time': 'cal_position'}))
+                if pzero_method == 'centre_of_mass':
+                    _check_par_file_zeros(pars_ds, par_file, min_value)
                 pars_ds.close()
 
             # Restrict the computation to the requested computation_period
@@ -602,7 +627,7 @@ def compute_standardized_indicator(
             zc_chunks = _default_chunks(var_roll, target_mb=target_chunk_mb, min_tiles=2 * _n_workers(ncores))
             spatial_chunks = {'lat': zc_chunks['lat'], 'lon': zc_chunks['lon']}
             fit_da_chunked = fit_da_for_cdf.chunk({'param': -1, **spatial_chunks})
-            pzero_da_chunked = pzero_da.chunk(spatial_chunks)
+            pzero_da_chunked = pzero_da.drop_vars('n_ref', errors='ignore').chunk(spatial_chunks)
 
             # Pointwise reindex along time using cal_position as the key.
             # Operands are dask-backed, so the expansion stays lazy.
@@ -611,6 +636,11 @@ def compute_standardized_indicator(
             pzero_aligned = pzero_da_chunked.sel(
                 cal_position=var_roll_cal.cal_position).chunk({'time': -1})
             var_roll_c = var_roll.chunk({'time': -1, **spatial_chunks})
+            # Centre of the zero class, aligned like pzero (None: zeros take pzero)
+            zero_centre = None
+            if pzero_method == 'centre_of_mass':
+                zero_centre = _zero_class_centre(pzero_da).chunk(spatial_chunks).sel(
+                    cal_position=var_roll_cal.cal_position).chunk({'time': -1})
             if verbose:
                 mb = (zc_chunks['lat'] * zc_chunks['lon'] * len(var_roll.time)
                       * 4) / (1024 * 1024)
@@ -625,6 +655,7 @@ def compute_standardized_indicator(
                     var_roll_c, params_aligned, pzero_aligned,
                     dist, distribution, list(fit_da_for_cdf.param.values),
                     compute_pzero, bound_extremes,
+                    zero_centre=zero_centre, min_value=min_value,
                 )
                 if verbose: print('    ... triggering dask computation...')
                 si_da = si_da.compute()
@@ -644,6 +675,7 @@ def compute_standardized_indicator(
             si_ds.attrs['agg_prd'] = str(agg_prd).zfill(2)
             si_ds.attrs['distribution'] = distribution
             si_ds.attrs['method'] = method
+            if compute_pzero: si_ds.attrs['pzero_method'] = pzero_method
             if author is not None: si_ds.attrs['author'] = author
             if contact is not None: si_ds.attrs['contact'] = contact
             si_ds.attrs['observation'] = 'Standardization procedure computed using xr.apply_ufunc + dask'
@@ -1453,7 +1485,8 @@ def _fit_all_groups(var_da, periodicity, dist, pars, fit_pars, method,
 def _compute_pzero(var_da, periodicity, min_value):
     """
     Computes the probability of values <= min_value per calendar position.
-    Returns an xr.DataArray of shape (cal_position, lat, lon).
+    Returns an xr.DataArray of shape (cal_position, lat, lon), with the number of
+    valid values it is based on as the coordinate 'n_ref'.
     """
     var_cal = _attach_cal_position(var_da, periodicity)
     # 1 where the value is a zero, 0 where it is not, missing where the input is missing
@@ -1461,11 +1494,36 @@ def _compute_pzero(var_da, periodicity, min_value):
     # Per group, mean of 0/1 over the valid values only = probability of zero
     grouped = is_zero.groupby('cal_position')
     pzero = grouped.mean('time', skipna=True)
-    return pzero
+    return pzero.assign_coords(n_ref=grouped.count('time').astype(np.float32))
+
+# Function to compute the centre of the zero class from pzero and its number of values
+def _zero_class_centre(pzero_da):
+    """
+    (n0 + 1) / (2 * (n + 1)) for n0 zeros in n valid values: the centre of the zero
+    class with a Weibull plotting position (as p0.center.mass in the R package SCI).
+    """
+    n = pzero_da['n_ref'].drop_vars('n_ref').astype(np.float64)
+    n0 = np.rint(pzero_da.drop_vars('n_ref') * n)
+    return (n0 + 1) / (2 * (n + 1))
+
+# Function to check that a parameter file can serve pzero_method='centre_of_mass'
+def _check_par_file_zeros(pars_ds, par_file, min_value):
+    """Raises ValueError if the file lacks the counts or was fitted with another zero definition."""
+    if 'n_ref' not in pars_ds or 'min_value' not in pars_ds.attrs:
+        raise ValueError(
+            f"pzero_method='centre_of_mass' needs the number of reference values (n_ref), which '{par_file}' "
+            f"does not hold (written by xnc-drought 1.0.1 or earlier). Refit with fit_dist_params."
+        )
+    if pars_ds.attrs.get('compute_pzero') != 'True':
+        raise ValueError(f"'{par_file}' was fitted with compute_pzero=False and holds no probability of zero.")
+    if not np.isclose(float(pars_ds.attrs['min_value']), float(min_value), rtol=1e-6, atol=0):
+        raise ValueError(
+            f"min_value={min_value} differs from the min_value={pars_ds.attrs['min_value']} used to count zeros in '{par_file}'."
+        )
 
 # Function to compute the standardised (norm.ppf) value pixel-wise
 def _cdf_to_zscore(var_da, params_aligned, pzero_aligned, dist, distribution,
-                   pars, compute_pzero, bound_extremes):
+                   pars, compute_pzero, bound_extremes, zero_centre=None, min_value=None):
     """
     Given var_da (time, lat, lon) and params_aligned (time, lat, lon, param) and
     pzero_aligned (time, lat, lon) -- all aligned along time via the
@@ -1473,11 +1531,13 @@ def _cdf_to_zscore(var_da, params_aligned, pzero_aligned, dist, distribution,
 
     Operates on dask-backed inputs by delegating to a numpy kernel via
     apply_ufunc. The kernel is fully vectorised; no per-pixel Python loop.
+    zero_centre, if given, is aligned like pzero_aligned (see pzero_method).
     """
+    extra = [] if zero_centre is None else [zero_centre]
     return xr.apply_ufunc(
         _cdf_to_zscore_kernel,
-        var_da, params_aligned, pzero_aligned,
-        input_core_dims=[[], ['param'], []],
+        var_da, params_aligned, pzero_aligned, *extra,
+        input_core_dims=[[], ['param'], []] + [[]] * len(extra),
         output_core_dims=[[]],
         dask='parallelized',
         output_dtypes=[np.float32],
@@ -1485,17 +1545,19 @@ def _cdf_to_zscore(var_da, params_aligned, pzero_aligned, dist, distribution,
         kwargs={
             'dist': dist, 'distribution': distribution,
             'pars': pars, 'compute_pzero': compute_pzero,
-            'bound_extremes': bound_extremes,
+            'bound_extremes': bound_extremes, 'min_value': min_value,
         },
     )
 
 # Function supporting the vectorised computation of standardised (norm.ppf) values
-def _cdf_to_zscore_kernel(values, params, pzero, dist, distribution, pars,
-                          compute_pzero, bound_extremes):
+def _cdf_to_zscore_kernel(values, params, pzero, zero_centre=None, *, dist, distribution, pars,
+                          compute_pzero, bound_extremes, min_value=None):
     """
     Numpy kernel: vectorised CDF + norm.ppf over arbitrary array shapes.
     `values` and `pzero` have the same shape; `params` has one extra trailing
-    axis of length len(pars).
+    axis of length len(pars). `zero_centre` (same shape as `values`), if given,
+    is the probability of values <= min_value, capped at the mixed CDF of
+    min_value so that a zero never ranks above a non-zero value.
     """
     # Build a kwargs dict that scipy/lmoments3 distributions accept
     par_kwargs = {pname: params[..., i] for i, pname in enumerate(pars)}
@@ -1513,6 +1575,12 @@ def _cdf_to_zscore_kernel(values, params, pzero, dist, distribution, pars,
     # pzero mixing for distributions with a mass at zero
     if compute_pzero:
         dist_cdf = pzero + (1.0 - pzero) * dist_cdf
+        if zero_centre is not None:
+            zero = values <= min_value
+            with np.errstate(invalid='ignore'):
+                cap = dist.cdf(min_value, **{k: v[zero] for k, v in par_kwargs.items()})
+            cap = pzero[zero] + (1.0 - pzero[zero]) * cap
+            dist_cdf[zero] = np.minimum(zero_centre[zero], cap)   # NaN where the fit failed
     # Standardise: norm.ppf converts cumulative probability to a z-score
     z = stats.norm.ppf(dist_cdf)
     if bound_extremes and bound_extremes > 0:
@@ -1625,6 +1693,7 @@ def spi(
     ncores=None, scheduler='auto',
     author=None, contact=None,
     return_params=False, max_memory_gb=None, n_blocks=None, verbose=False,
+    pzero_method='empirical',
 ):
     """
     Standardized Precipitation Index (SPI). Defaults: gamma distribution
@@ -1649,6 +1718,7 @@ def spi(
         ncores=ncores, scheduler=scheduler,
         author=author, contact=contact,
         return_params=return_params, max_memory_gb=max_memory_gb, n_blocks=n_blocks, verbose=verbose,
+        pzero_method=pzero_method,
     )
 
 # Standardized Precipitation-Evapotranspiration Index - SPEI
@@ -1667,6 +1737,7 @@ def spei(
     ncores=None, scheduler='auto',
     author=None, contact=None,
     return_params=False, max_memory_gb=None, n_blocks=None, verbose=False,
+    pzero_method='empirical',
 ):
     """
     Standardized Precipitation Evapotranspiration Index (SPEI). Defaults:
@@ -1691,6 +1762,7 @@ def spei(
         ncores=ncores, scheduler=scheduler,
         author=author, contact=contact,
         return_params=return_params, max_memory_gb=max_memory_gb, n_blocks=n_blocks, verbose=verbose,
+        pzero_method=pzero_method,
     )
 
 # Standardized Soil Moisture Index - SSMI
@@ -1709,6 +1781,7 @@ def ssmi(
     ncores=None, scheduler='auto',
     author=None, contact=None,
     return_params=False, max_memory_gb=None, n_blocks=None, verbose=False,
+    pzero_method='empirical',
 ):
     """
     Standardized Soil Moisture Index (SSMI). Defaults: beta distribution
@@ -1733,6 +1806,7 @@ def ssmi(
         ncores=ncores, scheduler=scheduler,
         author=author, contact=contact,
         return_params=return_params, max_memory_gb=max_memory_gb, n_blocks=n_blocks, verbose=verbose,
+        pzero_method=pzero_method,
     )
 
 # Standardized Streamflow Index - SQI
@@ -1751,6 +1825,7 @@ def sqi(
     ncores=None, scheduler='auto',
     author=None, contact=None,
     return_params=False, max_memory_gb=None, n_blocks=None, verbose=False,
+    pzero_method='empirical',
 ):
     """
     Standardized Flow Index (SQI). Defaults: gamma distribution, L-moments
@@ -1774,4 +1849,5 @@ def sqi(
         ncores=ncores, scheduler=scheduler,
         author=author, contact=contact,
         return_params=return_params, max_memory_gb=max_memory_gb, n_blocks=n_blocks, verbose=verbose,
+        pzero_method=pzero_method,
     )

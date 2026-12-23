@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "xnc-drought"
-version = "1.0.1"
+version = "1.1.0"
 description = "Fast, multi-core standardised drought indices (SPI, SPEI, SSMI, SQI) potential evapotranspiration and extreme value return levels for NetCDF and xarray data."
 readme = "README.md"
 license = { file = "LICENSE" }

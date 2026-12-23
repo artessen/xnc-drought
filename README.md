@@ -189,6 +189,7 @@ Pass the same zero-handling options to `fit_dist_params` as the wrapper uses. Bo
 | `reference_period`, `computation_period` | `[first_year, last_year]` of the baseline and of the output. Both default to the whole record. |
 | `distribution`, `method` | See [The indices and their defaults](#the-indices-and-their-defaults). |
 | `compute_pzero`, `remove_zeros_fit`, `min_value` | Probability-of-zero mixing, exclusion of zeros from the fit, and the threshold at or below which a value counts as zero. |
+| `pzero_method` | Probability given to zero totals: `'empirical'` (default, as EDO and GDO) or `'centre_of_mass'` (see [below](#zero-totals)). |
 | `no_negative_values` | Sets negative values to 0 before anything else (missing values stay missing). |
 | `min_obs_points` | Minimum number of fitted values per cell and calendar position (default 20). |
 | `bound_extremes` | Clips the index to $[-b, b]$; `False` (default) leaves it unbounded (see below). |
@@ -201,6 +202,17 @@ Pass the same zero-handling options to `fit_dist_params` as the wrapper uses. Bo
 | `author`, `contact` | Optional global attributes of the outputs. |
 
 **Infinite values.** When $H(x)$ is exactly 0 or 1 the index is $-\infty$ or $+\infty$. This happens, for example, for a month with zero precipitation at a calendar position whose reference period had no zeros ($p_0 = 0$, $F(0) = 0$), or for SPEI values beyond the bound of the fitted log-logistic distribution. These cases are rare and usually outside the reference period, but they are real outcomes of the method and are kept by default. Pass `bound_extremes=b` to clip the index to $[-b, b]$ when downstream tools need finite values, and report the bound used.
+
+<a id="zero-totals"></a>**Zero totals.** With the default `pzero_method='empirical'`, a total at or below `min_value` gets the probability $p_0$, the upper edge of the zero class, which places zeros at the wettest end of what they could represent and gives $-\infty$ where the reference period has no zero. `pzero_method='centre_of_mass'` gives them instead
+
+$$H_0 = \min\!\left(\frac{n_0 + 1}{2\,(n + 1)},\; H(\texttt{min\_value})\right)$$
+
+with $n_0$ zeros among the $n$ valid reference values of that calendar position. The first term is the centre of the zero class with a Weibull plotting position, as in the R package `SCI` (option `p0.center.mass`), which attributes it to Stagge et al. (2015). The second is an addition of this package and only acts where $n_0 = 0$: it stops a zero from ranking above a small non-zero total. Non-zero totals keep exactly their default values (`SCI` also changes their $p_0$ to $n_0/(n+1)$, this package does not). On ERA5 over the western Mediterranean (SPI over 3 and 9 dekads, reference 1991-2020, computed for 1940-2025), it removes all 6,426 $-\infty$ values, changes only zero totals (0.79 % and 0.02 % of the values), and where $p_0 \geq 0.1$ brings the share of 3-dekad SPI values below -1 from 3.2 % to 14.5 % (15.9 % expected for a standard normal): see `validation/compare_pzero_methods.py` and its log. Four points matter when using it:
+
+- Every zero total changes, so the result is not comparable with EDO/GDO products or with an index computed with the default.
+- Where the reference has no zero, values below about -3 extrapolate the tail of the fitted distribution: read them as "exceptionally dry", not as a rarity estimate.
+- With `min_value=0` (the SSMI default) and a distribution that starts at 0, $H(0) = 0$ where $n_0 = 0$, so those zeros remain $-\infty$. Use a positive `min_value` or `bound_extremes`.
+- Positions with fewer than `min_obs_points` non-zero values stay missing, so very arid cells still need a mask.
 
 **Missing values** stay missing at every step: a missing input value gives a missing index, and the probability of zero is computed over valid values only.
 
@@ -369,7 +381,7 @@ With 8 processes `xnc-drought` is about 1.7 times as fast, and on one process ab
 
 - Regular latitude/longitude grids only (inherited from `xnc-tools`).
 - Distribution fitting needs at least `min_obs_points` values per cell and calendar position: short records or very dry calendar positions (many zeros) are left missing.
-- With `compute_pzero=True`, a long-accumulation SPI in very dry regions is dominated by the probability of zero, and the index cannot go below $\Phi^{-1}(p_0)$ at zero precipitation.
+- With `compute_pzero=True`, a long-accumulation SPI in very dry regions is dominated by the probability of zero, and the index cannot go below $\Phi^{-1}(p_0)$ at zero precipitation (about $\Phi^{-1}(p_0/2)$ with `pzero_method='centre_of_mass'`).
 - The bundled PET coefficient grids are annual and calibrated on 1950-2000 climatologies (see above).
 
 ## Testing
@@ -410,6 +422,7 @@ Hrast Essenfelder, A. (2026). xnc-drought: fast, multi-core standardised drought
 - Hosking, J. R. M., Wallis, J. R. and Wood, E. F. (1985). Estimation of the generalized extreme-value distribution by the method of probability-weighted moments. *Technometrics*, 27(3), 251-261. https://doi.org/10.2307/1269706
 - McKee, T. B., Doesken, N. J. and Kleist, J. (1993). The relationship of drought frequency and duration to time scales. In *Proceedings of the 8th Conference on Applied Climatology*, Anaheim, CA, American Meteorological Society, 179-184.
 - Oudin, L., et al. (2005). Which potential evapotranspiration input for a lumped rainfall-runoff model? Part 2: Towards a simple and efficient potential evapotranspiration model for rainfall-runoff modelling. *Journal of Hydrology*, 303, 290-306. https://doi.org/10.1016/j.jhydrol.2004.08.026
+- Stagge, J. H., Tallaksen, L. M., Gudmundsson, L., Van Loon, A. F. and Stahl, K. (2015). Candidate distributions for climatological drought indices (SPI and SPEI). *International Journal of Climatology*, 35(13), 4027-4040. https://doi.org/10.1002/joc.4267
 - Thornthwaite, C. W. (1948). An approach toward a rational classification of climate. *Geographical Review*, 38(1), 55-94. https://doi.org/10.2307/210739
 - Vicente-Serrano, S. M., Beguería, S. and López-Moreno, J. I. (2010). A multiscalar drought index sensitive to global warming: the standardized precipitation evapotranspiration index. *Journal of Climate*, 23(7), 1696-1718. https://doi.org/10.1175/2009JCLI2909.1
 
